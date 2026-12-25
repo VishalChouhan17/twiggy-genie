@@ -1,11 +1,11 @@
-import { definePrismaConfig } from "prisma/config";
+import { defineConfig, env } from "@prisma/prisma7/config";
 
-export default definePrismaConfig({
+export default defineConfig({
   schema: "src/db/prisma/schema.prisma",
   migrations: {
     path: "src/db/prisma/migrations",
   },
   datasource: {
-    url: process.env.DATABASE_URL,
+    url: env("DATABASE_URL"),
   },
 });

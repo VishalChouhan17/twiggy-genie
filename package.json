@@ -10,12 +10,13 @@
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "prisma7 generate && next build",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "prisma:migrate": "prisma db update",
+    "prisma:generate": "prisma7 generate",
+    "prisma:migrate": "prisma7 db update",
     "db:seed": "tsx src/db/seed.ts",
     "evals": "tsx src/evals/run.ts"
   },
@@ -37,6 +38,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@prisma/prisma7": "^7.10.1",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.20.8",
@@ -44,7 +46,6 @@
     "@types/react-dom": "^19",
     "eslint": "^10",
     "eslint-config-next": "16.5.3",
-    "prisma": "^8.0.1",
     "tailwindcss": "4.3.3",
     "tsx": "^4.23.16",
     "typescript": "^5",
