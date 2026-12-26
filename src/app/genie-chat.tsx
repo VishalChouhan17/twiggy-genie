@@ -258,6 +258,15 @@ export default function GenieChat() {
   } | null>(null);
   const [pastOrders, setPastOrders] = useState<PastOrder[]>([]);
   const [cartBusy, setCartBusy] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [directPreview, setDirectPreview] = useState<{
+    toolCount: number;
+    mode: "none" | "ready" | "budget" | "high_value";
+    confirmationId: string | null;
+    total: number | null;
+    etaMinutes: number | null;
+  } | null>(null);
   const [listening, setListening] = useState(false);
   const [voiceReply, setVoiceReply] = useState(false);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
@@ -340,6 +349,8 @@ export default function GenieChat() {
     let nextOrder: LiveOrderSnapshot | null = null;
     let awaitingYes = false;
     let lastPreviewTotal: number | null = null;
+    let lastPreviewEta: number | null = null;
+    let lastConfirmationId: string | null = null;
     let lastPreviewMode: "none" | "ready" | "budget" | "high_value" = "none";
     let toolCount = 0;
 
@@ -358,6 +369,7 @@ export default function GenieChat() {
           nextCart = { items: [], total: 0, restaurantId: null };
           awaitingYes = false;
           lastPreviewMode = "none";
+          lastConfirmationId = null;
           continue;
         }
         if (name === "place_order") {
@@ -367,6 +379,7 @@ export default function GenieChat() {
             nextCart = { items: [], total: 0, restaurantId: null };
             awaitingYes = false;
             lastPreviewMode = "none";
+            lastConfirmationId = null;
           }
           continue;
         }
@@ -382,15 +395,25 @@ export default function GenieChat() {
         if (name === "preview_order" && isRecord(envelope.data)) {
           lastPreviewTotal =
             typeof envelope.data.total === "number" ? envelope.data.total : null;
+          lastPreviewEta =
+            typeof envelope.data.etaMinutes === "number"
+              ? envelope.data.etaMinutes
+              : null;
           if (envelope.data.status === "ready") {
             awaitingYes = true;
             lastPreviewMode = "ready";
+            lastConfirmationId =
+              typeof envelope.data.confirmationId === "string"
+                ? envelope.data.confirmationId
+                : null;
           } else if (envelope.data.status === "high_value_confirmation_required") {
             awaitingYes = false;
             lastPreviewMode = "high_value";
+            lastConfirmationId = null;
           } else if (envelope.data.status === "profile_budget_override_required") {
             awaitingYes = false;
             lastPreviewMode = "budget";
+            lastConfirmationId = null;
           }
         }
       }
@@ -402,6 +425,8 @@ export default function GenieChat() {
       awaitingYes,
       lastPreviewMode,
       lastPreviewTotal,
+      lastPreviewEta,
+      lastConfirmationId,
       toolCount,
     };
   }, [messages]);
@@ -509,6 +534,13 @@ export default function GenieChat() {
           toolCount: toolState.toolCount,
           cart: cartFromData(await res.json()),
         });
+        setDirectPreview({
+          toolCount: toolState.toolCount,
+          mode: "none",
+          confirmationId: null,
+          total: null,
+          etaMinutes: null,
+        });
       }
     } finally {
       setCartBusy(false);
@@ -540,8 +572,193 @@ export default function GenieChat() {
     setShowProfileModal(false);
   }
 
+  const effectivePreview =
+    directPreview && directPreview.toolCount >= toolState.toolCount
+      ? directPreview
+      : {
+          toolCount: toolState.toolCount,
+          mode: toolState.lastPreviewMode,
+          confirmationId: toolState.lastConfirmationId,
+          total: toolState.lastPreviewTotal,
+          etaMinutes: toolState.lastPreviewEta,
+        };
+
+  function appendSystemNote(userText: string, assistantText: string) {
+    const nowId = String(Date.now());
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `user-${nowId}`,
+        role: "user",
+        parts: [{ type: "text", text: userText }],
+      },
+      {
+        id: `assistant-${nowId}`,
+        role: "assistant",
+        parts: [{ type: "text", text: assistantText }],
+      },
+    ]);
+  }
+
+  async function handleDirectPreview(options?: {
+    overrideProfileBudget?: boolean;
+    confirmHighValue?: boolean;
+    label?: string;
+  }) {
+    if (actionBusy || !profile) return;
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const res = await fetch("/api/orders/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          overrideProfileBudget: options?.overrideProfileBudget ?? false,
+          confirmHighValue: options?.confirmHighValue ?? false,
+        }),
+      });
+      const data = (await res.json()) as {
+        status?: "ready" | "profile_budget_override_required" | "high_value_confirmation_required";
+        confirmationId?: string;
+        total?: number;
+        etaMinutes?: number;
+        address?: string;
+        restaurantName?: string;
+        cart?: {
+          items?: Array<{ name: string; quantity: number; price: number }>;
+          total?: number;
+          restaurantId?: string | null;
+        };
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? "Unable to preview order.");
+      }
+      if (data.cart) {
+        setManualCart({
+          toolCount: toolState.toolCount,
+          cart: cartFromData(data),
+        });
+      }
+      const mode =
+        data.status === "ready"
+          ? "ready"
+          : data.status === "high_value_confirmation_required"
+            ? "high_value"
+            : "budget";
+      setDirectPreview({
+        toolCount: toolState.toolCount,
+        mode,
+        confirmationId: data.confirmationId ?? null,
+        total: data.total ?? null,
+        etaMinutes: data.etaMinutes ?? null,
+      });
+      const itemLines = (data.cart?.items ?? [])
+        .map((i) => `• ${i.quantity}× ${i.name} (₹${i.price * i.quantity})`)
+        .join("\n");
+      const summary =
+        mode === "ready"
+          ? `Order preview from **${data.restaurantName ?? "restaurant"}**:\n${itemLines}\n\nTotal: ₹${data.total} · ETA: ~${data.etaMinutes} min · Deliver to: ${data.address ?? profile.city}\n\nClick **Yes, place order** (or reply **yes**) to confirm.`
+          : mode === "high_value"
+            ? `This order totals **₹${data.total}**, which is above **₹2,000**. Please click **Confirm above ₹2,000** for your second explicit confirmation.`
+            : `This order totals **₹${data.total}**, above your profile budget of **₹${profile.budget}**. Click **Proceed above budget** to continue.`;
+      appendSystemNote(options?.label ?? "Preview my order", summary);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Preview failed.");
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleDirectPlaceOrder() {
+    if (actionBusy || !profile) return;
+    if (!effectivePreview.confirmationId) {
+      await handleDirectPreview({ label: "Preview my order" });
+      return;
+    }
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirmationId: effectivePreview.confirmationId }),
+      });
+      const data = (await res.json()) as {
+        id?: string;
+        status?: string;
+        total?: number;
+        address?: string;
+        restaurantName?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? "Unable to place order.");
+      }
+      const placed = orderFromData(data);
+      if (placed) {
+        setSelectedOrder({ toolCount: toolState.toolCount, order: placed });
+      }
+      setManualCart({
+        toolCount: toolState.toolCount,
+        cart: { items: [], total: 0, restaurantId: null },
+      });
+      setDirectPreview({
+        toolCount: toolState.toolCount,
+        mode: "none",
+        confirmationId: null,
+        total: null,
+        etaMinutes: null,
+      });
+      appendSystemNote(
+        "Yes, place my order.",
+        `Order placed from **${data.restaurantName ?? "restaurant"}**!\n• Order ID: ${data.id}\n• Total: ₹${data.total}\n• Status: ${data.status}\n\nLive SSE tracking is now running in the right panel.`,
+      );
+      void fetch("/api/orders?limit=8")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { orders?: PastOrder[] } | null) => {
+          if (d?.orders) setPastOrders(d.orders);
+        })
+        .catch(() => {});
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Order placement failed.";
+      setActionError(message);
+      if (message.toLowerCase().includes("confirmation")) {
+        setDirectPreview({
+          toolCount: toolState.toolCount,
+          mode: "none",
+          confirmationId: null,
+          total: null,
+          etaMinutes: null,
+        });
+      }
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleDirectCancelPreview() {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError("");
+    try {
+      await clearManualCart();
+      setDirectPreview({
+        toolCount: toolState.toolCount,
+        mode: "none",
+        confirmationId: null,
+        total: null,
+        etaMinutes: null,
+      });
+      appendSystemNote("Cancel and clear my cart.", "Okay, I cleared your cart.");
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   function submitPrompt(text: string) {
     if (!text.trim() || status !== "ready" || !profile) return;
+    setActionError("");
     sendMessage({ text: text.trim() });
     setInput("");
   }
@@ -751,67 +968,79 @@ export default function GenieChat() {
             <div ref={messagesEndRef} />
           </div>
 
-          {status === "ready" && toolState.lastPreviewMode !== "none" && (
+          {(status === "ready" && effectivePreview.mode !== "none") || actionError ? (
             <div className="flex flex-wrap items-center gap-2 border-t border-[#e2dacf] bg-[#fffaf5] px-6 py-2.5">
-              {toolState.lastPreviewMode === "ready" && (
+              {actionError && (
+                <span className="w-full text-xs font-medium text-[#96321e]">
+                  {actionError}
+                </span>
+              )}
+              {effectivePreview.mode === "ready" && (
                 <>
                   <span className="text-xs font-medium text-[#5c6773]">
-                    Preview ready (₹{toolState.lastPreviewTotal}):
+                    Preview ready (₹{effectivePreview.total}):
                   </span>
                   <button
                     type="button"
-                    onClick={() => submitPrompt("Yes, please place the order.")}
-                    className="rounded-full bg-[#1f6e4a] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#185237]"
+                    disabled={actionBusy}
+                    onClick={() => void handleDirectPlaceOrder()}
+                    className="rounded-full bg-[#1f6e4a] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#185237] disabled:opacity-50"
                   >
-                    Yes, place order
+                    {actionBusy ? "Placing order..." : "Yes, place order"}
                   </button>
                   <button
                     type="button"
-                    onClick={() => submitPrompt("No, cancel and clear my cart.")}
-                    className="rounded-full border border-[#d6cec1] bg-white px-4 py-1.5 text-xs font-semibold text-[#5c6773]"
+                    disabled={actionBusy}
+                    onClick={() => void handleDirectCancelPreview()}
+                    className="rounded-full border border-[#d6cec1] bg-white px-4 py-1.5 text-xs font-semibold text-[#5c6773] disabled:opacity-50"
                   >
                     Cancel
                   </button>
                 </>
               )}
-              {toolState.lastPreviewMode === "high_value" && (
+              {effectivePreview.mode === "high_value" && (
                 <>
                   <span className="text-xs font-semibold text-[#96321e]">
-                    Above ₹2,000 (₹{toolState.lastPreviewTotal}) — confirm explicitly:
+                    Above ₹2,000 (₹{effectivePreview.total}) — confirm explicitly:
                   </span>
                   <button
                     type="button"
+                    disabled={actionBusy}
                     onClick={() =>
-                      submitPrompt(
-                        "Yes, I confirm this high-value order above ₹2,000 and want to override my budget. Please show me the final preview.",
-                      )
+                      void handleDirectPreview({
+                        confirmHighValue: true,
+                        overrideProfileBudget: true,
+                        label: "Confirm high-value order above ₹2,000",
+                      })
                     }
-                    className="rounded-full bg-[#c84b31] px-4 py-1.5 text-xs font-semibold text-white"
+                    className="rounded-full bg-[#c84b31] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
                   >
-                    Confirm above ₹2,000
+                    {actionBusy ? "Updating preview..." : "Confirm above ₹2,000"}
                   </button>
                 </>
               )}
-              {toolState.lastPreviewMode === "budget" && (
+              {effectivePreview.mode === "budget" && (
                 <>
                   <span className="text-xs font-semibold text-[#8a5216]">
-                    Above your profile budget (₹{toolState.lastPreviewTotal}):
+                    Above your profile budget (₹{effectivePreview.total}):
                   </span>
                   <button
                     type="button"
+                    disabled={actionBusy}
                     onClick={() =>
-                      submitPrompt(
-                        "Yes, go ahead above my profile budget and generate the preview.",
-                      )
+                      void handleDirectPreview({
+                        overrideProfileBudget: true,
+                        label: "Proceed above my profile budget",
+                      })
                     }
-                    className="rounded-full bg-[#b86e1c] px-4 py-1.5 text-xs font-semibold text-white"
+                    className="rounded-full bg-[#b86e1c] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
                   >
-                    Proceed above budget
+                    {actionBusy ? "Updating preview..." : "Proceed above budget"}
                   </button>
                 </>
               )}
             </div>
-          )}
+          ) : null}
 
           <form
             onSubmit={(event) => {
@@ -966,11 +1195,11 @@ export default function GenieChat() {
                   <div className="mt-4 flex gap-2">
                     <button
                       type="button"
-                      disabled={status !== "ready"}
-                      onClick={() => submitPrompt("Preview my order")}
+                      disabled={status !== "ready" || actionBusy}
+                      onClick={() => void handleDirectPreview()}
                       className="flex-1 rounded-xl bg-[#c84b31] py-2 text-xs font-semibold text-white disabled:opacity-50"
                     >
-                      Preview order
+                      {actionBusy ? "Loading..." : "Preview order"}
                     </button>
                     <button
                       type="button"

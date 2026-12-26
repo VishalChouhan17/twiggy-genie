@@ -1,5 +1,8 @@
 export const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
-export const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const FALLBACK_GEMINI_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-flash-lite-latest",
+] as const;
 
 // Models observed to hang >15s or return 404 on Google AI Studio streaming APIs.
 const UNAVAILABLE_OR_HANGING_MODELS = new Set([
@@ -27,6 +30,19 @@ export function resolveGeminiModel(): string {
 
 export function getGeminiModelCandidates(): string[] {
   const primary = resolveGeminiModel();
-  const candidates = [primary, DEFAULT_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
-  return [...new Set(candidates)];
+  return [...new Set([primary, DEFAULT_GEMINI_MODEL, ...FALLBACK_GEMINI_MODELS])];
+}
+
+export function isRetryableProviderError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    msg.includes("429") ||
+    msg.includes("rate limit") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("quota") ||
+    msg.includes("503") ||
+    msg.includes("high demand") ||
+    msg.includes("unavailable") ||
+    msg.includes("overloaded")
+  );
 }
