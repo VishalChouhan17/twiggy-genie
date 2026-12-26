@@ -45,6 +45,7 @@ export async function POST(request: Request) {
       }
       throw error;
     }
+
     const validation = await safeValidateUIMessages<UIMessage>({
       messages: body.messages,
     });
@@ -66,15 +67,28 @@ export async function POST(request: Request) {
       email: profile.email,
     });
     const mcpUrl = `${getAppOrigin(request)}/mcp`;
-    const mcpClient = await createMCPClient({
-      transport: {
-        type: "http",
-        url: mcpUrl,
-        headers: {
-          Authorization: `Bearer ${token}`,
+
+    let mcpClient;
+    try {
+      mcpClient = await createMCPClient({
+        transport: {
+          type: "http",
+          url: mcpUrl,
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
         },
-      },
-    });
+      });
+    } catch (mcpError) {
+      console.error("MCP client connection failed.", { mcpUrl, mcpError });
+      return Response.json(
+        {
+          error: `Unable to connect to MCP server at ${mcpUrl}.`,
+        },
+        { status: 500 },
+      );
+    }
+
     let closed = false;
     const closeClient = async () => {
       if (closed) {

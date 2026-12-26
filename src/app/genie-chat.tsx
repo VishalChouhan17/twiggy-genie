@@ -317,13 +317,13 @@ export default function GenieChat() {
     let active = true;
     async function loadSession() {
       try {
-        const res = await fetch("/api/auth/profile");
+        const res = await fetch("/api/auth/session");
         if (res.ok) {
-          const data = (await res.json()) as { profile: UserProfile };
-          if (active) {
+          const data = (await res.json()) as { profile: UserProfile | null };
+          if (data.profile && active) {
             setProfile(data.profile);
+            await refreshCartAndOrders();
           }
-          await refreshCartAndOrders();
         }
       } finally {
         if (active) setProfileLoading(false);
