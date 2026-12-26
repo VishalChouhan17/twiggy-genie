@@ -16,7 +16,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prisma:generate": "prisma7 generate",
-    "prisma:migrate": "prisma7 db update",
+    "prisma:migrate": "node --env-file=.env ./node_modules/@prisma/prisma7/build/prisma7.js db push",
     "db:seed": "tsx src/db/seed.ts",
     "evals": "tsx src/evals/run.ts"
   },
