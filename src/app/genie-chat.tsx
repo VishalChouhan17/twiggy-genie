@@ -7,7 +7,7 @@ import {
   type UIDataTypes,
   type UITools,
 } from "ai";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ToolEnvelopeSchema } from "@/domain/schemas";
 
 type CartItem = {
@@ -113,11 +113,49 @@ function isToolPart(
 
 export default function GenieChat() {
   const [input, setInput] = useState("");
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState("");
   const { messages, sendMessage, status } = useChat({
     transport: new DefaultChatTransport({
       api: "/api/chat",
     }),
   });
+
+  useEffect(() => {
+    let active = true;
+    async function startDemoSession() {
+      try {
+        const response = await fetch("/api/eval/token", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            diet: "veg",
+            allergens: ["peanut"],
+            city: "Bengaluru",
+            budget: 500,
+          }),
+        });
+        if (!response.ok) {
+          throw new Error("Unable to start the demo session.");
+        }
+        if (active) {
+          setAuthReady(true);
+        }
+      } catch (error) {
+        if (active) {
+          setAuthError(
+            error instanceof Error
+              ? error.message
+              : "Unable to start the demo session.",
+          );
+        }
+      }
+    }
+    void startDemoSession();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const toolState = useMemo(() => {
     let nextCart: CartState | null = null;
@@ -178,6 +216,16 @@ export default function GenieChat() {
                 <p className="text-lg font-medium">
                   Try: “Order something spicy under ₹300, no peanuts, I’m vegetarian.”
                 </p>
+                {!authReady && !authError && (
+                  <p className="mt-3 text-sm text-[#68727d]">
+                    Starting your demo profile...
+                  </p>
+                )}
+                {authError && (
+                  <p className="mt-3 text-sm text-[#a13b27]">
+                    {authError}
+                  </p>
+                )}
                 <p className="mt-3 text-sm text-[#68727d]">
                   Genie will search, enforce your profile, preview the cart,
                   and wait for your explicit yes before placing an order.
@@ -240,7 +288,11 @@ export default function GenieChat() {
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              if (!input.trim() || status !== "ready") {
+              if (
+                !input.trim() ||
+                status !== "ready" ||
+                !authReady
+              ) {
                 return;
               }
               sendMessage({ text: input });
@@ -252,13 +304,15 @@ export default function GenieChat() {
               <input
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
-                disabled={status !== "ready"}
+                disabled={status !== "ready" || !authReady}
                 placeholder="Ask Genie for food..."
                 className="flex-1 rounded-2xl border border-[#c9c1b5] bg-white px-5 py-4 outline-none focus:border-[#b44b32]"
               />
               <button
                 type="submit"
-                disabled={status !== "ready" || !input.trim()}
+                disabled={
+                  status !== "ready" || !authReady || !input.trim()
+                }
                 className="rounded-2xl bg-[#b44b32] px-6 py-4 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Send

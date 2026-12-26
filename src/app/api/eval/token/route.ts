@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { z, ZodError } from "zod";
 import { prisma } from "@/db/client";
 import { hashPassword, signAccessToken } from "@/lib/auth";
+import { SESSION_COOKIE } from "@/lib/session";
 
 const EvalTokenSchema = z.object({
   diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]),
@@ -47,7 +48,15 @@ export async function POST(request: Request) {
       email: user.email,
     });
 
-    return NextResponse.json({ token });
+    const response = NextResponse.json({ token });
+    response.cookies.set(SESSION_COOKIE, token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+    });
+    return response;
   } catch (error) {
     if (error instanceof ZodError) {
       return NextResponse.json(
