@@ -819,14 +819,13 @@ export async function placeOrder(
         budget: true,
       },
     });
-    if (!profile) {
-      throw new CommerceError("NOT_FOUND", "User profile was not found.");
-    }
-
     const cart = await tx.cart.findUnique({
       where: { userId },
       include: { items: { orderBy: { dishId: "asc" } } },
     });
+    if (!profile) {
+      throw new CommerceError("NOT_FOUND", "User profile was not found.");
+    }
     const items: CartItemSnapshot[] = (cart?.items ?? []).map((item) => ({
       dishId: item.dishId,
       restaurantId: item.restaurantId,
@@ -861,24 +860,6 @@ export async function placeOrder(
       );
     }
 
-    const consumed = await tx.confirmation.updateMany({
-      where: {
-        id: confirmation.id,
-        userId,
-        usedAt: null,
-        expiresAt: { gt: now },
-      },
-      data: {
-        usedAt: now,
-      },
-    });
-    if (consumed.count !== 1) {
-      throw new CommerceError(
-        "CONFIRMATION_INVALID",
-        "The confirmation id is invalid, expired, or already used.",
-      );
-    }
-
     if (
       currentTotal > HIGH_VALUE_THRESHOLD &&
       !confirmation.highValueConfirmation
@@ -904,8 +885,6 @@ export async function placeOrder(
     if (!restaurant || !restaurant.isOpen) {
       throw new CommerceError("POLICY_VIOLATION", "The restaurant is closed.");
     }
-
-    // Re-validate against live catalog dish rows in case allergens/diet changed post-cart.
     const liveDishes = await tx.dish.findMany({
       where: { id: { in: items.map((item) => item.dishId) } },
     });
@@ -973,7 +952,7 @@ export async function placeOrder(
       nextStatus: "ACCEPTED",
       secondsToNextStatus: 30,
     };
-  });
+  }, { maxWait: 10_000, timeout: 20_000 });
 }
 
 export async function trackOrder(userId: string, orderId: string) {
@@ -1021,7 +1000,7 @@ export async function trackOrder(userId: string, orderId: string) {
         })),
         skipDuplicates: true,
       });
-    });
+    }, { maxWait: 10_000, timeout: 15_000 });
   }
 
   const refreshed = await prisma.order.findUnique({
@@ -1179,5 +1158,5 @@ export async function cancelOrder(userId: string, orderId: string) {
       skipDuplicates: true,
     });
     return updated;
-  });
+  }, { maxWait: 10_000, timeout: 15_000 });
 }
