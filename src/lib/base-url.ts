@@ -7,6 +7,13 @@ export function getAppOrigin(request: Request) {
     return reqOrigin;
   }
 
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  }
+  if (process.env.APP_URL) {
+    return new URL(process.env.APP_URL).origin;
+  }
+
   const forwardedHost = request.headers.get("x-forwarded-host");
   const forwardedProto = request.headers.get("x-forwarded-proto") ?? "https";
   if (forwardedHost) {
@@ -19,9 +26,6 @@ export function getAppOrigin(request: Request) {
 
   if (process.env.VERCEL_URL) {
     return `https://${process.env.VERCEL_URL}`;
-  }
-  if (process.env.APP_URL) {
-    return new URL(process.env.APP_URL).origin;
   }
   return reqOrigin;
 }

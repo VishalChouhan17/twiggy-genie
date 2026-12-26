@@ -14,6 +14,7 @@ import { signAccessToken } from "@/lib/auth";
 import { getAppOrigin } from "@/lib/base-url";
 import { resolveGeminiModel } from "@/lib/model";
 import { getSessionUserId } from "@/lib/session";
+import { authenticatedMcpHandler } from "@/mcp/handler";
 
 export const maxDuration = 60;
 
@@ -77,6 +78,16 @@ export async function POST(request: Request) {
           url: mcpUrl,
           headers: {
             Authorization: `Bearer ${token}`,
+          },
+          // Invoke the exact authenticated /mcp handler in-process so self-calls
+          // never get blocked by Vercel Deployment Protection on preview/branch URLs,
+          // while still enforcing identical Bearer JWT auth and MCP JSON-RPC schemas.
+          fetch: async (input, init) => {
+            const mcpRequest =
+              input instanceof Request
+                ? new Request(input, init)
+                : new Request(String(input), init);
+            return authenticatedMcpHandler(mcpRequest);
           },
         },
       });

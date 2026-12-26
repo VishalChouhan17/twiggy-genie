@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/db/client";
 import { signAccessToken } from "@/lib/auth";
+import { getAppOrigin } from "@/lib/base-url";
 import { getSessionUserId } from "@/lib/session";
 
 export async function GET(request: Request) {
@@ -18,10 +19,7 @@ export async function GET(request: Request) {
   }
 
   const token = await signAccessToken({ userId: user.id, email: user.email });
-  const origin = new URL(request.url).origin;
-  const mcpUrl =
-    process.env.MCP_RESOURCE_URL ??
-    (process.env.APP_URL ? `${new URL(process.env.APP_URL).origin}/mcp` : `${origin}/mcp`);
+  const mcpUrl = `${getAppOrigin(request)}/mcp`;
 
   return NextResponse.json({
     token,
