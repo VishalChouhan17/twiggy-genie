@@ -9,7 +9,7 @@
     "tar": "8.2.1"
   },
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev --webpack",
     "build": "prisma7 generate && next build",
     "start": "next start",
     "lint": "eslint",
@@ -40,6 +40,7 @@
   },
   "devDependencies": {
     "@prisma/prisma7": "^7.10.1",
+    "@tailwindcss/postcss": "^4.3.3",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.20.8",
