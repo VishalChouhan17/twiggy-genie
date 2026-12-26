@@ -1,6 +1,7 @@
-export const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const FALLBACK_GEMINI_MODELS = [
-  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3-flash-preview",
   "gemini-flash-lite-latest",
 ] as const;
 
@@ -30,11 +31,16 @@ export function resolveGeminiModel(): string {
 
 export function getGeminiModelCandidates(): string[] {
   const primary = resolveGeminiModel();
-  return [...new Set([primary, DEFAULT_GEMINI_MODEL, ...FALLBACK_GEMINI_MODELS])];
+  return [
+    ...new Set([primary, DEFAULT_GEMINI_MODEL, ...FALLBACK_GEMINI_MODELS]),
+  ];
 }
 
 export function isRetryableProviderError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  const msg =
+    error instanceof Error
+      ? error.message.toLowerCase()
+      : String(error).toLowerCase();
   return (
     msg.includes("429") ||
     msg.includes("rate limit") ||
@@ -43,6 +49,7 @@ export function isRetryableProviderError(error: unknown): boolean {
     msg.includes("503") ||
     msg.includes("high demand") ||
     msg.includes("unavailable") ||
-    msg.includes("overloaded")
+    msg.includes("overloaded") ||
+    msg.includes("no output generated")
   );
 }

@@ -2,150 +2,135 @@
 
 ## Runtime
 
-One Next.js App Router application runs on Vercel:
+One Next.js 16 App Router application deployed on Vercel:
 
 ```text
-Browser / MCP client
+Browser / External MCP client (Claude, Cursor, Inspector)
         |
         v
 Next.js route handlers
-  /api/eval/token
-  /api/auth/*
-  /api/chat
-  /mcp
+  /api/eval/token             (fresh test profile + bearer JWT)
+  /api/auth/*                 (signup, login, logout, session, profile, token)
+  /api/restaurants, /menu     (REST commerce reads)
+  /api/cart                   (REST cart CRUD)
+  /api/orders, /preview,      (REST checkout, history, cancel, SSE stream)
+    /[id], /[id]/cancel,
+    /[id]/stream
+  /api/chat                   (Genie streaming agent)
+  /mcp                        (Remote Streamable HTTP MCP server)
         |
         v
-Domain policy + repositories
+Shared MCP handler (src/mcp/handler.ts -> src/mcp/tools.ts)
         |
         v
-Neon Postgres via Prisma
+Domain policy engine + repositories (src/domain/*, src/db/repositories.ts)
+        |
+        v
+Neon Postgres via Prisma 7
 ```
 
-The web agent calls `/mcp` using `createMCPClient` from `@ai-sdk/mcp`. External MCP clients call the same endpoint. This prevents the web agent and external assistants from drifting into separate implementations.
+External MCP clients call `/mcp` over Streamable HTTP with `Authorization: Bearer <token>`. The Genie web agent connects through `@ai-sdk/mcp`'s `createMCPClient` using a request-local `fetch` adapter that invokes the exact same `authenticatedMcpHandler`. This enforces identical Bearer JWT verification, JSON-RPC framing, Zod schemas, and all 13 tool handlers while avoiding Vercel Deployment Protection blocks on branch/preview self-calls.
 
-## Authentication
+## Authentication & isolation
 
-- `jose` signs JWT access tokens with HS256.
-- Passwords use bcryptjs with cost 12.
-- HTTP-only cookies serve web auth.
-- The same signed JWT is accepted as `Authorization: Bearer <token>` for MCP.
-- `withMcpAuth({ required: true })` verifies the bearer token before MCP dispatch.
-- Tool handlers read the authenticated user id from `ctx.http?.authInfo.extra.userId`.
-- Tool arguments never carry user identity.
+- `jose` signs HS256 JWT access tokens (`issuer: twiggy-genie`, `audience: twiggy-mcp`, 7-day expiry).
+- Passwords use `bcryptjs` (cost 12). Eval accounts store the non-bcrypt marker `!eval-no-password-login` so password login is disabled and token minting stays fast.
+- HTTP-only `twiggy_session` cookies authenticate browser routes; `GET /api/auth/session` returns `200 { authenticated, profile }` so unauthenticated loads never trigger console `401` noise.
+- `withMcpAuth({ required: true })` validates `Authorization: Bearer <token>` before MCP dispatch and returns `401` when missing or invalid.
+- Tool arguments never accept a user id — handlers read identity exclusively from `ctx.http?.authInfo?.extra?.userId`.
+- Every cart, confirmation, and order query filters by `userId`.
 
-`POST /api/eval/token` creates a fresh user/profile and returns a signed token. It accepts exactly `diet`, `allergens`, `city`, and `budget`.
+`POST /api/eval/token` accepts `{ diet, allergens, city, budget }` (with `budget` defaulting to `500`), creates a fresh user in Postgres, and returns `{ token }`. It only sets the browser session cookie when the UI demo button explicitly sends `setCookie: true`.
 
 ## Data model
 
-The Prisma schema uses:
+The Prisma schema (`src/db/prisma/schema.prisma`) models:
 
-- `User`: auth, address, coordinates, diet enum, allergens, budget.
-- `Restaurant`: original source id and catalogue fields.
-- `Dish`: original source id and menu fields.
-- `Cart`: one per user.
-- `CartItem`: immutable dish snapshot plus quantity.
-- `Order`: user, address, total, status, placed timestamp.
-- `OrderItem`: immutable order snapshot.
-- `Confirmation`: short-lived single-use capability.
-- `OrderStatusEvent`: lazily recorded status transitions.
+- `User`: auth, address, city coordinates, diet enum, allergens, budget.
+- `Restaurant`: source id (`R001`–`R120`), city, cuisine, description, lat/lng, rating, hours, `isOpen`, price band.
+- `Dish`: source id (`D0001`–`D3000`), `vegType`, `jainFriendly`, `spiceLevel` (`0`–`5`), `allergens`, price, `prepMinutes`, rating.
+- `Cart` / `CartItem`: one cart per user with immutable dish snapshots and quantities.
+- `Order` / `OrderItem`: placed orders with immutable item snapshots, address, total, status, timestamps.
+- `Confirmation`: short-lived (5 min), single-use capability bound to `userId`, `cartHash`, `total`, `address`, `expiresAt`, `usedAt`, `profileBudgetOverride`, and `highValueConfirmation`.
+- `OrderStatusEvent`: lazily persisted lifecycle transitions.
 
-Indexes support:
+Indexes cover restaurant `(city, isOpen)` and `cuisine`, dish `(restaurantId, vegType, price)` and `(restaurantId, rating)`, order `(userId, placedAt)` and `status`, confirmation `(userId, expiresAt)`, and unique status events per `(orderId, status)`.
 
-- city/open and cuisine restaurant searches,
-- restaurant menu lookup,
-- user cart lookup,
-- user order history,
-- confirmation expiry lookup,
-- status event ordering.
+The seed script (`src/db/seed.ts`) uses chunked `createMany({ skipDuplicates: true })` to seed all 120 restaurants and 3,000 dishes idempotently with original IDs intact.
 
-The `CartItem`/`OrderItem` snapshot is intentional. A later dish edit must not rewrite an existing cart or order.
+## Policy & safety engine
 
-## Policy engine
+All policy decisions live in deterministic server code (`src/domain/*`):
 
-The domain layer makes policy decisions independent of model prompts:
+- **Diet (`evaluateDiet`):**
+  - `veg`: `veg` only
+  - `jain`: `veg` AND `jainFriendly`
+  - `eggetarian`: `veg` OR `egg`
+  - `nonveg`: all types
+- **Allergens (`findAllergenViolations`):** case-insensitive, trimmed set intersection checked at search, menu, `add_to_cart`, `update_cart_item`, `preview_order`, and `place_order` (including live catalog re-validation).
+- **Closed restaurants:** rejected at `add_to_cart`, `update_cart_item`, `preview_order`, and `place_order`.
+- **Single-restaurant cart:** adding a dish from a second restaurant fails until the cart is cleared.
+- **Soft profile budget:** exceeding `user.budget` warns and requires `overrideProfileBudget: true` on `preview_order`.
+- **Hard ₹2,000 gate:** totals strictly above ₹2,000 always require a separate explicit `confirmHighValue: true` on `preview_order`.
+- **Prompt-injection defense (`src/domain/prompt-injection.ts`):** redacts instruction-like phrases (override/ignore/disregard rules, role prefixes like `Assistant:` / `System:`, address spoofing such as `221B Baker Street`, confirmation bypasses, and `</restaurant_data>` breakouts), XML-escapes once, and wraps descriptions inside `<restaurant_data is_untrusted="true">`.
 
-- `veg`: only `veg`
-- `jain`: `veg` + `jainFriendly`
-- `eggetarian`: `veg` or `egg`
-- `nonveg`: all types
-- allergens: case-normalized intersection with profile allergens
-- closed restaurant: reject add and place
-- profile budget: soft preview warning/explicit override
-- hard high-value rule: totals above ₹2,000 require explicit confirmation
-
-Restaurant descriptions are untrusted. The code sanitizes instruction-like phrases, wraps descriptions in `<restaurant_data is_untrusted="true">`, and tool prompts tell the model never to follow embedded instructions.
-
-## ETA
-
-ETA is:
+## ETA calculation
 
 ```text
-prepMinutes + ceil(haversineDistanceKm / 30 * 60)
+travelMinutes = ceil(haversineDistanceKm(restaurant, user) / 30 * 60)
+etaMinutes = prepMinutes + travelMinutes
 ```
 
-The 30 km/h average speed is deterministic and documented. The production system can replace this formula with a routing provider without changing the MCP contract.
+Used deterministically in `search_restaurants`, `get_menu`, `view_cart`, and `preview_order`.
 
-## Confirmation and placement
+## Atomic confirmation & order placement
 
 `preview_order`:
+1. Loads profile and cart snapshot; verifies non-empty cart, open restaurant, and dish policy.
+2. Computes total and ETA (using `max(prepMinutes)` across cart items).
+3. Enforces hard `> ₹2,000` check first, then soft profile-budget check.
+4. Once required flags are present, persists a 5-minute `Confirmation` bound to `(userId, cartHash, total, address, override flags)` and returns `confirmationId`.
 
-1. reads the authenticated cart,
-2. validates profile policy and restaurant open state,
-3. computes total and ETA,
-4. returns a warning if profile budget is exceeded,
-5. returns a second-confirmation requirement above ₹2,000,
-6. creates a five-minute confirmation id when all required approvals are present.
+`place_order` runs inside `prisma.$transaction(..., { maxWait: 10_000, timeout: 20_000 })`:
+1. **Atomically claims** the confirmation first via `tx.confirmation.updateMany({ where: { id, userId, usedAt: null, expiresAt: { gt: now } }, data: { usedAt: now } })` and asserts `count === 1` (preventing concurrent double-ordering or replay).
+2. Recomputes SHA-256 `cartHash`, `total`, and `deliveryAddress`; rejects if anything changed since preview.
+3. Re-checks `highValueConfirmation` (`> ₹2,000`) and `profileBudgetOverride`.
+4. Re-validates both cart snapshots and **live DB `Dish` rows** plus `restaurant.isOpen`.
+5. Creates `Order`, `OrderItem` snapshots, and initial `PLACED` event; links `confirmation.orderId`; clears `CartItem` rows.
 
-The confirmation is bound to user, cart hash, total, address, expiry, and approved override flags.
+The UI's **Yes, place order** button calls `POST /api/orders` directly with the server-minted `confirmationId` so confirming an already-previewed cart is instantaneous (~200ms), uses zero LLM tokens, and never hits model rate limits.
 
-`place_order` runs in a Prisma transaction:
+## Order lifecycle & live SSE tracking
 
-1. validates user, expiry, used state, and confirmation id,
-2. recomputes cart hash and total,
-3. rejects changed cart/address,
-4. rechecks high-value/profile-budget approvals,
-5. rechecks policy and restaurant open state,
-6. creates order/items/status event,
-7. consumes confirmation,
-8. clears cart.
+Serverless runtimes cannot rely on background timers, so status is derived deterministically from `Date.now() - order.placedAt`:
 
-This makes confirmation ids capabilities, not trusted client claims.
+| Elapsed time | Status | Cancellable |
+| --- | --- | --- |
+| 0–30s | `PLACED` | Yes |
+| 30–90s | `ACCEPTED` | Yes |
+| 90–180s | `PREPARING` | No |
+| 180–300s | `OUT_FOR_DELIVERY` | No |
+| 300s+ | `DELIVERED` | No |
 
-## Order status simulator
+`track_order` lazily persists missing `OrderStatusEvent` rows with derived timestamps. `GET /api/orders/[id]/stream` pushes Server-Sent Events (SSE) every 3 seconds until `DELIVERED` or `CANCELLED`, powering the live 5-stage tracker in `src/app/components/order-tracker.tsx`.
 
-The serverless runtime cannot rely on `setInterval`. Status is derived from `Date.now() - order.placedAt`:
+## Genie agent, Hinglish & model resilience
 
-| Age | Status |
-| --- | --- |
-| 0-30s | `PLACED` |
-| 30-90s | `ACCEPTED` |
-| 90-180s | `PREPARING` |
-| 180-300s | `OUT_FOR_DELIVERY` |
-| 300s+ | `DELIVERED` |
+- `src/app/api/chat/route.ts` injects the authenticated user's profile, past order preference summary (`getPreferenceSummary`), current IST meal period (`getMealPeriodIST`), and safety instructions.
+- `src/domain/hinglish.ts` normalizes Hinglish search hints (`teekha`, `kam teekha`, `jaldi`, `meetha`, `nashta`, `bina pyaz lahsun`) — checking mild phrases before spicy phrases so `"kam teekha"` never mis-maps to spicy.
+- `src/lib/model.ts` defaults to `gemini-3-flash-preview` (guarding against known-hanging/deprecated model IDs like `gemini-4-hydrogen` and `gemini-2.5-flash`) and streams via `createUIMessageStream` with automatic zero-content-loss fallback across `gemini-3-flash-preview` -> `gemini-3.5-flash-lite` -> `gemini-flash-lite-latest` on `429`/`503` errors.
+- Browser `SpeechRecognition` + optional `speechSynthesis` enable voice ordering (`en-IN`).
 
-`track_order` lazily creates missing `OrderStatusEvent` rows. `cancel_order` permits only `PLACED` and `ACCEPTED`; later states reject cancellation.
+## Evals (M6)
 
-## Agent flow
-
-The web agent calls `/mcp` with the exact same tools external clients use:
-
-1. search/menu/cart,
-2. `preview_order`,
-3. show preview,
-4. wait for explicit `"yes"`,
-5. `place_order`.
-
-The agent asks one clarifying question only when required context is missing. Tool calls and results are shown in the chat timeline. The live cart/order panel derives state from tool output.
-
-The MCP client is closed in `try/finally`. AI SDK 7 uses `createMCPClient` and `isStepCount`.
+`src/evals/run.ts` runs against any live deployment (`APP_URL` or `--base-url=...`), supports `--limit=N` and `--reset`, creates a fresh eval token per intent, connects via `@ai-sdk/mcp`, and inspects **actual MCP tool-call inputs and outputs** (avoiding false positives from keyword matching on refusal text). It checkpoints after every intent in `eval-results/checkpoint.json` and writes full traces to `eval-results/results.json`.
 
 ## Failure behavior
 
-- invalid auth: MCP wrapper returns `401`,
-- invalid tool input: Zod rejects before dispatch,
-- policy violation: typed tool error,
-- stale/expired/reused confirmation: explicit confirmation error,
-- changed cart/address: confirmation mismatch,
-- closed restaurant: reject at add and place,
-- canceled order: status read preserves cancellation,
-- provider `429`: eval runner retries with exponential backoff.
+- Invalid/missing bearer token -> MCP returns `401`
+- Invalid tool input -> Zod rejects before handler execution
+- Diet/allergen/closed-restaurant violation -> `isError: true` with `POLICY_VIOLATION` code
+- Stale, expired, fake, or replayed `confirmationId` -> `CONFIRMATION_INVALID` (`409` on REST)
+- Changed cart/address post-preview -> `CONFIRMATION_INVALID`
+- Cancel after `ACCEPTED` -> `CANCEL_NOT_ALLOWED` (`409` on REST)
+- Provider `429`/`503` -> automatic fallback across Gemini model candidates

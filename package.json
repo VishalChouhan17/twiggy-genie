@@ -21,7 +21,7 @@
     "prisma:generate": "prisma7 generate",
     "prisma:migrate": "node --env-file-if-exists=.env.local --env-file-if-exists=.env ./node_modules/@prisma/prisma7/build/prisma7.js db push",
     "db:seed": "tsx --env-file-if-exists=.env.local --env-file-if-exists=.env src/db/seed.ts",
-    "evals": "tsx src/evals/run.ts"
+    "evals": "tsx --env-file-if-exists=.env.local --env-file-if-exists=.env src/evals/run.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.149",
