@@ -185,21 +185,21 @@ export default function AuthModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-[#faf7f2] p-6 text-[#1b2631] shadow-2xl">
+    <div className="anim-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+      <div className="anim-overlay-in nice-scroll max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-[#f7f5f0] p-6 text-ink-800 shadow-2xl">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#c84b31]">
+            <p className="text-xs font-semibold tracking-[0.2em] text-flame-600 uppercase">
               Twiggy Genie
             </p>
-            <h2 className="mt-1 text-2xl font-semibold">
+            <h2 className="font-display mt-1 text-2xl font-bold">
               {mode === "profile"
                 ? "Your safety profile"
                 : authTab === "login"
                   ? "Welcome back"
                   : "Create your account"}
             </h2>
-            <p className="mt-1 text-sm text-[#5c6773]">
+            <p className="mt-1 text-sm text-ink-400">
               Diet, allergens, and budget are enforced in server code on every
               MCP tool call.
             </p>
@@ -208,7 +208,7 @@ export default function AuthModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-full px-3 py-1 text-sm text-[#5c6773] hover:bg-[#ebe4d8]"
+              className="rounded-full px-3 py-1 text-sm text-ink-400 transition hover:bg-sand-100"
             >
               Close
             </button>
@@ -225,8 +225,8 @@ export default function AuthModal({
               }}
               className={`rounded-xl py-2 text-sm font-semibold transition ${
                 authTab === "login"
-                  ? "bg-white text-[#1b2631] shadow-sm"
-                  : "text-[#5c6773]"
+                  ? "bg-white text-ink-800 shadow-sm"
+                  : "text-ink-400"
               }`}
             >
               Sign in
@@ -239,8 +239,8 @@ export default function AuthModal({
               }}
               className={`rounded-xl py-2 text-sm font-semibold transition ${
                 authTab === "signup"
-                  ? "bg-white text-[#1b2631] shadow-sm"
-                  : "text-[#5c6773]"
+                  ? "bg-white text-ink-800 shadow-sm"
+                  : "text-ink-400"
               }`}
             >
               Sign up
@@ -252,7 +252,7 @@ export default function AuthModal({
           {mode === "auth" && (
             <>
               <div>
-                <label className="text-xs font-semibold uppercase tracking-wider text-[#5c6773]">
+                <label className="text-xs font-semibold tracking-wider text-ink-400 uppercase">
                   Email
                 </label>
                 <input
@@ -261,11 +261,11 @@ export default function AuthModal({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
-                  className="mt-1 w-full rounded-xl border border-[#d6cec1] bg-white px-4 py-2.5 text-sm outline-none focus:border-[#c84b31]"
+                  className="mt-1 w-full rounded-xl border border-sand-300 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-flame-500 focus:ring-4 focus:ring-flame-100"
                 />
               </div>
               <div>
-                <label className="text-xs font-semibold uppercase tracking-wider text-[#5c6773]">
+                <label className="text-xs font-semibold tracking-wider text-ink-400 uppercase">
                   Password
                 </label>
                 <input
@@ -275,7 +275,7 @@ export default function AuthModal({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Minimum 8 characters"
-                  className="mt-1 w-full rounded-xl border border-[#d6cec1] bg-white px-4 py-2.5 text-sm outline-none focus:border-[#c84b31]"
+                  className="mt-1 w-full rounded-xl border border-sand-300 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-flame-500 focus:ring-4 focus:ring-flame-100"
                 />
               </div>
             </>
@@ -285,13 +285,13 @@ export default function AuthModal({
             <>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="text-xs font-semibold uppercase tracking-wider text-[#5c6773]">
+                  <label className="text-xs font-semibold tracking-wider text-ink-400 uppercase">
                     City
                   </label>
                   <select
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[#d6cec1] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#c84b31]"
+                    className="mt-1 w-full rounded-xl border border-sand-300 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-flame-500 focus:ring-4 focus:ring-flame-100"
                   >
                     {SUPPORTED_CITIES.map((c) => (
                       <option key={c} value={c}>
@@ -301,7 +301,7 @@ export default function AuthModal({
                   </select>
                 </div>
                 <div>
-                  <label className="text-xs font-semibold uppercase tracking-wider text-[#5c6773]">
+                  <label className="text-xs font-semibold tracking-wider text-ink-400 uppercase">
                     Default Budget (₹)
                   </label>
                   <input
@@ -311,13 +311,13 @@ export default function AuthModal({
                     required
                     value={budget}
                     onChange={(e) => setBudget(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[#d6cec1] bg-white px-4 py-2.5 text-sm outline-none focus:border-[#c84b31]"
+                    className="mt-1 w-full rounded-xl border border-sand-300 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-flame-500 focus:ring-4 focus:ring-flame-100"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="text-xs font-semibold uppercase tracking-wider text-[#5c6773]">
+                <label className="text-xs font-semibold tracking-wider text-ink-400 uppercase">
                   Delivery address
                 </label>
                 <input
@@ -326,12 +326,12 @@ export default function AuthModal({
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
                   placeholder="Flat, street, landmark"
-                  className="mt-1 w-full rounded-xl border border-[#d6cec1] bg-white px-4 py-2.5 text-sm outline-none focus:border-[#c84b31]"
+                  className="mt-1 w-full rounded-xl border border-sand-300 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-flame-500 focus:ring-4 focus:ring-flame-100"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-semibold uppercase tracking-wider text-[#5c6773]">
+                <label className="text-xs font-semibold tracking-wider text-ink-400 uppercase">
                   Diet preference
                 </label>
                 <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -340,10 +340,10 @@ export default function AuthModal({
                       key={option.value}
                       type="button"
                       onClick={() => setDiet(option.value)}
-                      className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                      className={`rounded-xl border px-3 py-2 text-left text-xs transition active:scale-[0.97] ${
                         diet === option.value
-                          ? "border-[#1f6e4a] bg-[#e3f4ea] font-semibold text-[#185237]"
-                          : "border-[#d6cec1] bg-white text-[#5c6773]"
+                          ? "border-leaf-600 bg-leaf-50 font-semibold text-leaf-700 ring-2 ring-leaf-500/20"
+                          : "border-sand-300 bg-white text-ink-400 hover:border-leaf-600/50"
                       }`}
                     >
                       <div>{option.label}</div>
@@ -356,7 +356,7 @@ export default function AuthModal({
               </div>
 
               <div>
-                <label className="text-xs font-semibold uppercase tracking-wider text-[#5c6773]">
+                <label className="text-xs font-semibold tracking-wider text-ink-400 uppercase">
                   Allergens to strictly block
                 </label>
                 <div className="mt-1.5 flex flex-wrap gap-2">
@@ -368,10 +368,10 @@ export default function AuthModal({
                           key={item}
                           type="button"
                           onClick={() => toggleAllergen(item)}
-                          className={`rounded-full border px-3 py-1 text-xs font-medium capitalize transition ${
+                          className={`rounded-full border px-3 py-1 text-xs font-medium capitalize transition active:scale-95 ${
                             active
-                              ? "border-[#c84b31] bg-[#fdebe6] text-[#96321e]"
-                              : "border-[#d6cec1] bg-white text-[#5c6773]"
+                              ? "border-flame-500 bg-[color:var(--danger-bg)] text-[color:var(--danger-text)]"
+                              : "border-sand-300 bg-white text-ink-400 hover:border-flame-500/50"
                           }`}
                         >
                           {active ? `No ${item.replace("_", " ")}` : item.replace("_", " ")}
@@ -385,12 +385,12 @@ export default function AuthModal({
                     value={customAllergen}
                     onChange={(e) => setCustomAllergen(e.target.value)}
                     placeholder="Add custom allergen..."
-                    className="flex-1 rounded-xl border border-[#d6cec1] bg-white px-3 py-1.5 text-xs outline-none focus:border-[#c84b31]"
+                    className="flex-1 rounded-xl border border-sand-300 bg-white px-3 py-1.5 text-xs outline-none transition focus:border-flame-500 focus:ring-4 focus:ring-flame-100"
                   />
                   <button
                     type="button"
                     onClick={addCustomAllergen}
-                    className="rounded-xl bg-[#ebe4d8] px-3 py-1.5 text-xs font-semibold text-[#1b2631]"
+                    className="rounded-xl bg-sand-200 px-3 py-1.5 text-xs font-semibold text-ink-800 transition hover:bg-sand-300 active:scale-95"
                   >
                     Add
                   </button>
@@ -400,7 +400,7 @@ export default function AuthModal({
           )}
 
           {error && (
-            <p className="rounded-xl bg-[#fdebe6] px-3 py-2 text-sm text-[#96321e]">
+            <p className="rounded-xl bg-[color:var(--danger-bg)] px-3 py-2 text-sm text-[color:var(--danger-text)]">
               {error}
             </p>
           )}
@@ -408,7 +408,7 @@ export default function AuthModal({
           <button
             type="submit"
             disabled={busy}
-            className="w-full rounded-2xl bg-[#c84b31] py-3 text-sm font-semibold text-white transition hover:bg-[#ad3e27] disabled:opacity-50"
+            className="w-full rounded-2xl bg-flame-600 py-3 text-sm font-semibold text-white shadow-md transition hover:bg-flame-700 active:scale-[0.98] disabled:opacity-50"
           >
             {busy
               ? "Working..."
@@ -421,12 +421,12 @@ export default function AuthModal({
         </form>
 
         {mode === "auth" && (
-          <div className="mt-4 border-t border-[#e2dacf] pt-4">
+          <div className="mt-4 border-t border-sand-200 pt-4">
             <button
               type="button"
               disabled={busy}
               onClick={handleDemoProfile}
-              className="w-full rounded-2xl border border-[#1f6e4a] bg-[#e3f4ea] py-2.5 text-sm font-semibold text-[#185237] transition hover:bg-[#d2ecdc] disabled:opacity-50"
+              className="w-full rounded-2xl border border-leaf-600 bg-leaf-50 py-2.5 text-sm font-semibold text-leaf-700 transition hover:bg-leaf-100 active:scale-[0.98] disabled:opacity-50"
             >
               Try instant demo (Veg · No Peanut · Bengaluru · ₹500)
             </button>
@@ -434,11 +434,11 @@ export default function AuthModal({
         )}
 
         {mode === "profile" && onLogout && (
-          <div className="mt-4 border-t border-[#e2dacf] pt-4">
+          <div className="mt-4 border-t border-sand-200 pt-4">
             <button
               type="button"
               onClick={onLogout}
-              className="w-full rounded-2xl border border-[#d6cec1] py-2.5 text-sm font-semibold text-[#96321e] hover:bg-[#fdebe6]"
+              className="w-full rounded-2xl border border-sand-300 py-2.5 text-sm font-semibold text-[color:var(--danger-text)] transition hover:bg-[color:var(--danger-bg)]"
             >
               Sign out
             </button>

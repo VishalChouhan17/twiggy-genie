@@ -1,6 +1,21 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { Sora } from "next/font/google";
 import "./globals.css";
+
+const sora = Sora({
+  subsets: ["latin"],
+  variable: "--font-sora-body",
+  weight: ["400", "600", "700"],
+  display: "swap",
+});
+
+const soraDisplay = Sora({
+  subsets: ["latin"],
+  variable: "--font-sora-display",
+  weight: ["700", "800"],
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   title: "Twiggy Genie",
@@ -10,7 +25,11 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className="h-full antialiased">
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body
+        className={`${sora.variable} ${soraDisplay.variable} flex min-h-full flex-col`}
+      >
+        {children}
+      </body>
     </html>
   );
 }
