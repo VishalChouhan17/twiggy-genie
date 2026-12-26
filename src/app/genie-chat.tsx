@@ -7,10 +7,17 @@ import {
   type UIDataTypes,
   type UITools,
 } from "ai";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getMealPeriodIST } from "@/domain/hinglish";
 import { ToolEnvelopeSchema } from "@/domain/schemas";
+import AuthModal, { type UserProfile } from "./components/auth-modal";
+import McpConnectModal from "./components/mcp-connect-modal";
+import OrderTracker, {
+  type LiveOrderSnapshot,
+} from "./components/order-tracker";
 
 type CartItem = {
+  dishId: string;
   name: string;
   quantity: number;
   price: number;
@@ -20,57 +27,109 @@ type CartState = {
   items: CartItem[];
   total: number;
   restaurantId: string | null;
+  restaurantName?: string | null;
+  etaMinutes?: number;
   profileBudgetExceeded?: boolean;
+  requiresHighValueConfirmation?: boolean;
 };
 
-type OrderState = {
-  id: string;
-  status: string;
-  total: number;
-  address: string;
+type PastOrder = LiveOrderSnapshot & {
+  placedAt: string;
+  items: Array<{ dishId: string; name: string; quantity: number; price: number }>;
+};
+
+type SpeechRecognitionResultEvent = {
+  results: ArrayLike<{ 0: { transcript: string } }>;
+};
+
+type BrowserSpeechRecognition = {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function toolData(output: unknown) {
-  const parsed = ToolEnvelopeSchema.safeParse(output);
-  if (!parsed.success) {
-    return null;
+function extractToolEnvelope(output: unknown): {
+  ok: boolean;
+  data: unknown;
+  error?: string;
+} | null {
+  if (!output) return null;
+  const direct = ToolEnvelopeSchema.safeParse(output);
+  if (direct.success) {
+    return direct.data;
   }
-  return parsed.data.data;
+  if (isRecord(output) && "structuredContent" in output) {
+    const wrapped = ToolEnvelopeSchema.safeParse(output.structuredContent);
+    if (wrapped.success) {
+      return wrapped.data;
+    }
+  }
+  if (isRecord(output) && Array.isArray(output.content)) {
+    const firstText = output.content.find(
+      (item) => isRecord(item) && item.type === "text" && typeof item.text === "string",
+    );
+    if (isRecord(firstText) && typeof firstText.text === "string") {
+      try {
+        const parsed = JSON.parse(firstText.text) as unknown;
+        return {
+          ok: output.isError !== true,
+          data: parsed,
+          error: output.isError === true ? firstText.text : undefined,
+        };
+      } catch {
+        return {
+          ok: output.isError !== true,
+          data: null,
+          error: firstText.text,
+        };
+      }
+    }
+  }
+  return null;
 }
 
 function cartFromData(data: unknown): CartState | null {
-  if (!isRecord(data)) {
-    return null;
-  }
+  if (!isRecord(data)) return null;
   const source = isRecord(data.cart) ? data.cart : data;
   if (!Array.isArray(source.items) || typeof source.total !== "number") {
     return null;
   }
   const items = source.items.filter(isRecord).map((item) => ({
+    dishId: typeof item.dishId === "string" ? item.dishId : "",
     name: typeof item.name === "string" ? item.name : "Dish",
-    quantity:
-      typeof item.quantity === "number" ? item.quantity : 1,
+    quantity: typeof item.quantity === "number" ? item.quantity : 1,
     price: typeof item.price === "number" ? item.price : 0,
   }));
   return {
     items,
     total: source.total,
     restaurantId:
-      typeof source.restaurantId === "string"
-        ? source.restaurantId
-        : null,
+      typeof source.restaurantId === "string" ? source.restaurantId : null,
+    restaurantName:
+      typeof data.restaurantName === "string" ? data.restaurantName : null,
+    etaMinutes:
+      typeof data.etaMinutes === "number" ? data.etaMinutes : undefined,
     profileBudgetExceeded:
       typeof data.profileBudgetExceeded === "boolean"
         ? data.profileBudgetExceeded
         : undefined,
+    requiresHighValueConfirmation:
+      typeof data.requiresHighValueConfirmation === "boolean"
+        ? data.requiresHighValueConfirmation
+        : source.total > 2000,
   };
 }
 
-function orderFromData(data: unknown): OrderState | null {
+function orderFromData(data: unknown): LiveOrderSnapshot | null {
   if (
     !isRecord(data) ||
     typeof data.id !== "string" ||
@@ -84,14 +143,88 @@ function orderFromData(data: unknown): OrderState | null {
     status: data.status,
     total: data.total,
     address: typeof data.address === "string" ? data.address : "",
+    canCancel: typeof data.canCancel === "boolean" ? data.canCancel : undefined,
+    nextStatus:
+      typeof data.nextStatus === "string" || data.nextStatus === null
+        ? data.nextStatus
+        : undefined,
+    secondsToNextStatus:
+      typeof data.secondsToNextStatus === "number"
+        ? data.secondsToNextStatus
+        : undefined,
+    restaurantName:
+      typeof data.restaurantName === "string" ? data.restaurantName : null,
   };
 }
 
-function toolName(type: string, toolName?: string) {
-  if (type === "dynamic-tool") {
-    return toolName ?? "tool";
-  }
+function getToolName(type: string, name?: string) {
+  if (type === "dynamic-tool") return name ?? "tool";
   return type.startsWith("tool-") ? type.slice(5) : "tool";
+}
+
+function summarizeToolResult(
+  name: string,
+  output: unknown,
+): { label: string; ok: boolean } {
+  const envelope = extractToolEnvelope(output);
+  if (!envelope) return { label: "Processing...", ok: true };
+  if (!envelope.ok) {
+    return {
+      label: envelope.error ? `Blocked: ${envelope.error}` : "Tool error",
+      ok: false,
+    };
+  }
+  const data = envelope.data;
+  if (name === "search_restaurants" && isRecord(data)) {
+    const count = Array.isArray(data.restaurants) ? data.restaurants.length : 0;
+    return { label: `Found ${count} matching restaurants`, ok: true };
+  }
+  if (name === "get_menu" && isRecord(data) && Array.isArray(data.dishes)) {
+    const allowed = data.dishes.filter((d) => isRecord(d) && d.allowed === true).length;
+    return { label: `${allowed}/${data.dishes.length} safe dishes`, ok: true };
+  }
+  if (
+    name === "add_to_cart" ||
+    name === "update_cart_item" ||
+    name === "remove_from_cart" ||
+    name === "view_cart"
+  ) {
+    const cart = cartFromData(data);
+    if (cart) {
+      return {
+        label: `Cart: ${cart.items.length} item${cart.items.length === 1 ? "" : "s"} · ₹${cart.total}`,
+        ok: true,
+      };
+    }
+  }
+  if (name === "clear_cart") {
+    return { label: "Cart cleared", ok: true };
+  }
+  if (name === "preview_order" && isRecord(data)) {
+    if (data.status === "high_value_confirmation_required") {
+      return { label: `High-value confirm needed · ₹${data.total}`, ok: true };
+    }
+    if (data.status === "profile_budget_override_required") {
+      return { label: `Above profile budget · ₹${data.total}`, ok: true };
+    }
+    return {
+      label: `Preview ready · ₹${data.total} · ~${data.etaMinutes} min`,
+      ok: true,
+    };
+  }
+  if (name === "place_order" && isRecord(data)) {
+    return { label: `Order placed · ₹${data.total}`, ok: true };
+  }
+  if (name === "track_order" && isRecord(data)) {
+    return { label: `Status: ${String(data.status)}`, ok: true };
+  }
+  if (name === "cancel_order" && isRecord(data)) {
+    return { label: `Cancelled order`, ok: true };
+  }
+  if (name === "list_orders" && Array.isArray(data)) {
+    return { label: `${data.length} recent orders`, ok: true };
+  }
+  return { label: "Done", ok: true };
 }
 
 type ToolPart = UIMessagePart<UIDataTypes, UITools> & {
@@ -105,131 +238,427 @@ type ToolPart = UIMessagePart<UIDataTypes, UITools> & {
 function isToolPart(
   part: UIMessagePart<UIDataTypes, UITools>,
 ): part is ToolPart {
-  return (
-    part.type === "dynamic-tool" ||
-    part.type.startsWith("tool-")
-  );
+  return part.type === "dynamic-tool" || part.type.startsWith("tool-");
 }
 
 export default function GenieChat() {
   const [input, setInput] = useState("");
-  const [authReady, setAuthReady] = useState(false);
-  const [authError, setAuthError] = useState("");
-  const { messages, sendMessage, status } = useChat({
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(true);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showMcpModal, setShowMcpModal] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<"cart" | "orders">("cart");
+  const [manualCart, setManualCart] = useState<{
+    toolCount: number;
+    cart: CartState | null;
+  } | null>(null);
+  const [selectedOrder, setSelectedOrder] = useState<{
+    toolCount: number;
+    order: LiveOrderSnapshot;
+  } | null>(null);
+  const [pastOrders, setPastOrders] = useState<PastOrder[]>([]);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceReply, setVoiceReply] = useState(false);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const lastSpokenIdRef = useRef<string>("");
+
+  const [mealContext, setMealContext] = useState<ReturnType<
+    typeof getMealPeriodIST
+  > | null>(null);
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      setMealContext(getMealPeriodIST());
+    });
+    return () => cancelAnimationFrame(id);
+  }, []);
+
+  const { messages, sendMessage, status, error: chatError, setMessages } = useChat({
     transport: new DefaultChatTransport({
       api: "/api/chat",
     }),
   });
 
-  useEffect(() => {
-    let active = true;
-    async function startDemoSession() {
-      try {
-        const response = await fetch("/api/eval/token", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            diet: "veg",
-            allergens: ["peanut"],
-            city: "Bengaluru",
-            budget: 500,
-          }),
+  async function refreshCartAndOrders(toolCountSnapshot = 0) {
+    try {
+      const [cartRes, ordersRes] = await Promise.all([
+        fetch("/api/cart"),
+        fetch("/api/orders?limit=8"),
+      ]);
+      if (cartRes.ok) {
+        const cartData = (await cartRes.json()) as unknown;
+        setManualCart({
+          toolCount: toolCountSnapshot,
+          cart: cartFromData(cartData),
         });
-        if (!response.ok) {
-          throw new Error("Unable to start the demo session.");
-        }
-        if (active) {
-          setAuthReady(true);
-        }
-      } catch (error) {
-        if (active) {
-          setAuthError(
-            error instanceof Error
-              ? error.message
-              : "Unable to start the demo session.",
+      }
+      if (ordersRes.ok) {
+        const ordersData = (await ordersRes.json()) as { orders?: PastOrder[] };
+        const list = ordersData.orders ?? [];
+        setPastOrders(list);
+        if (
+          list[0] &&
+          list[0].status !== "DELIVERED" &&
+          list[0].status !== "CANCELLED"
+        ) {
+          setSelectedOrder((prev) =>
+            prev ? prev : { toolCount: toolCountSnapshot, order: list[0] },
           );
         }
       }
+    } catch {
+      // Ignore transient refresh failure.
     }
-    void startDemoSession();
+  }
+
+  useEffect(() => {
+    let active = true;
+    async function loadSession() {
+      try {
+        const res = await fetch("/api/auth/profile");
+        if (res.ok) {
+          const data = (await res.json()) as { profile: UserProfile };
+          if (active) {
+            setProfile(data.profile);
+          }
+          await refreshCartAndOrders();
+        }
+      } finally {
+        if (active) setProfileLoading(false);
+      }
+    }
+    void loadSession();
     return () => {
       active = false;
     };
   }, []);
 
   const toolState = useMemo(() => {
-    let nextCart: CartState | null = null;
-    let nextOrder: OrderState | null = null;
+    let nextCart: CartState | null | undefined = undefined;
+    let nextOrder: LiveOrderSnapshot | null = null;
+    let awaitingYes = false;
+    let lastPreviewTotal: number | null = null;
+    let lastPreviewMode: "none" | "ready" | "budget" | "high_value" = "none";
+    let toolCount = 0;
+
     for (const message of messages) {
       for (const part of message.parts) {
-        if (!isToolPart(part)) {
+        if (!isToolPart(part)) continue;
+        toolCount += 1;
+        const name =
+          part.type === "dynamic-tool"
+            ? getToolName(part.type, part.toolName)
+            : getToolName(part.type);
+        const envelope = extractToolEnvelope(part.output);
+        if (!envelope || !envelope.ok) continue;
+
+        if (name === "clear_cart") {
+          nextCart = { items: [], total: 0, restaurantId: null };
+          awaitingYes = false;
+          lastPreviewMode = "none";
           continue;
         }
-        const data = toolData(part.output);
-        const parsedCart = cartFromData(data);
+        if (name === "place_order") {
+          const ord = orderFromData(envelope.data);
+          if (ord) {
+            nextOrder = ord;
+            nextCart = { items: [], total: 0, restaurantId: null };
+            awaitingYes = false;
+            lastPreviewMode = "none";
+          }
+          continue;
+        }
+        if (name === "track_order" || name === "cancel_order") {
+          const ord = orderFromData(envelope.data);
+          if (ord) nextOrder = ord;
+          continue;
+        }
+        const parsedCart = cartFromData(envelope.data);
         if (parsedCart) {
           nextCart = parsedCart;
         }
-        const parsedOrder = orderFromData(data);
-        if (parsedOrder) {
-          nextOrder = parsedOrder;
+        if (name === "preview_order" && isRecord(envelope.data)) {
+          lastPreviewTotal =
+            typeof envelope.data.total === "number" ? envelope.data.total : null;
+          if (envelope.data.status === "ready") {
+            awaitingYes = true;
+            lastPreviewMode = "ready";
+          } else if (envelope.data.status === "high_value_confirmation_required") {
+            awaitingYes = false;
+            lastPreviewMode = "high_value";
+          } else if (envelope.data.status === "profile_budget_override_required") {
+            awaitingYes = false;
+            lastPreviewMode = "budget";
+          }
         }
       }
     }
-    return { cart: nextCart, order: nextOrder };
+
+    return {
+      cart: nextCart,
+      order: nextOrder,
+      awaitingYes,
+      lastPreviewMode,
+      lastPreviewTotal,
+      toolCount,
+    };
   }, [messages]);
 
-  const cart = toolState.cart;
-  const order = toolState.order;
+  const cart =
+    manualCart && manualCart.toolCount >= toolState.toolCount
+      ? manualCart.cart
+      : toolState.cart !== undefined
+        ? toolState.cart
+        : manualCart?.cart ?? null;
 
-  const toolParts = useMemo(
-    () =>
-      messages.flatMap((message) =>
-        message.parts.filter(
-          (part) => isToolPart(part),
-        ),
-      ),
-    [messages],
+  const activeOrder =
+    selectedOrder && selectedOrder.toolCount >= toolState.toolCount
+      ? selectedOrder.order
+      : toolState.order ?? selectedOrder?.order ?? null;
+
+  const handleOrderStatusUpdate = useCallback(
+    (next: LiveOrderSnapshot) => {
+      setSelectedOrder((prev) => ({
+        toolCount: Math.max(prev?.toolCount ?? 0, toolState.toolCount),
+        order:
+          prev && prev.order.id === next.id ? { ...prev.order, ...next } : next,
+      }));
+    },
+    [toolState.toolCount],
   );
 
+  useEffect(() => {
+    if (status === "ready" && profile && toolState.order) {
+      void fetch("/api/orders?limit=8")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { orders?: PastOrder[] } | null) => {
+          if (data?.orders) setPastOrders(data.orders);
+        })
+        .catch(() => {});
+    }
+  }, [status, profile, toolState.order]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, status]);
+
+  useEffect(() => {
+    if (!voiceReply || status !== "ready") return;
+    const last = [...messages].reverse().find((m) => m.role === "assistant");
+    if (!last || last.id === lastSpokenIdRef.current) return;
+    const text = last.parts
+      .filter((p): p is { type: "text"; text: string } => p.type === "text")
+      .map((p) => p.text)
+      .join(" ")
+      .trim();
+    if (text && typeof window !== "undefined" && "speechSynthesis" in window) {
+      lastSpokenIdRef.current = last.id;
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text.slice(0, 400));
+      utterance.lang = "en-IN";
+      window.speechSynthesis.speak(utterance);
+    }
+  }, [messages, status, voiceReply]);
+
+  function startVoiceInput() {
+    if (typeof window === "undefined") return;
+    const win = window as unknown as {
+      SpeechRecognition?: new () => BrowserSpeechRecognition;
+      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+    };
+    const SpeechCtor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+    if (!SpeechCtor) {
+      alert("Voice input is not supported in this browser. Try Chrome or Edge.");
+      return;
+    }
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+    const recognition = new SpeechCtor();
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript ?? "";
+      if (transcript) {
+        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      }
+    };
+    recognition.onerror = () => setListening(false);
+    recognition.onend = () => setListening(false);
+    recognitionRef.current = recognition;
+    setListening(true);
+    recognition.start();
+  }
+
+  async function updateManualQuantity(dishId: string, quantity: number) {
+    if (!dishId) return;
+    setCartBusy(true);
+    try {
+      const res = await fetch("/api/cart", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ dishId, quantity }),
+      });
+      if (res.ok) {
+        setManualCart({
+          toolCount: toolState.toolCount,
+          cart: cartFromData(await res.json()),
+        });
+      }
+    } finally {
+      setCartBusy(false);
+    }
+  }
+
+  async function clearManualCart() {
+    setCartBusy(true);
+    try {
+      const res = await fetch("/api/cart", { method: "DELETE" });
+      if (res.ok) {
+        setManualCart({
+          toolCount: toolState.toolCount,
+          cart: cartFromData(await res.json()),
+        });
+      }
+    } finally {
+      setCartBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setProfile(null);
+    setManualCart(null);
+    setSelectedOrder(null);
+    setPastOrders([]);
+    setMessages([]);
+    setShowProfileModal(false);
+  }
+
+  function submitPrompt(text: string) {
+    if (!text.trim() || status !== "ready" || !profile) return;
+    sendMessage({ text: text.trim() });
+    setInput("");
+  }
+
+  const quickPrompts = [
+    `Order something spicy under ₹300 that arrives in 30 minutes`,
+    `Kuch teekha aur jaldi mangwana hai under ₹350`,
+    mealContext?.suggestion ??
+      `Quick veg meal or biryani bowl under 35 minutes`,
+    `Something nice`,
+  ];
+
   return (
-    <main className="min-h-screen bg-[#f4f1ea] text-[#1f2933]">
-      <div className="mx-auto grid min-h-screen max-w-[1500px] grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <section className="flex min-h-screen flex-col border-r border-[#d7d0c4]">
-          <header className="flex items-center justify-between border-b border-[#d7d0c4] px-6 py-5">
+    <main className="min-h-screen bg-[#faf7f2] text-[#1b2631]">
+      {!profileLoading && !profile && (
+        <AuthModal
+          mode="auth"
+          initialProfile={null}
+          onSuccess={(nextProfile) => {
+            setProfile(nextProfile);
+            void refreshCartAndOrders();
+          }}
+        />
+      )}
+
+      {showProfileModal && profile && (
+        <AuthModal
+          mode="profile"
+          initialProfile={profile}
+          onSuccess={(nextProfile) => {
+            setProfile(nextProfile);
+            setShowProfileModal(false);
+            void refreshCartAndOrders();
+          }}
+          onLogout={handleLogout}
+          onClose={() => setShowProfileModal(false)}
+        />
+      )}
+
+      {showMcpModal && (
+        <McpConnectModal onClose={() => setShowMcpModal(false)} />
+      )}
+
+      <div className="mx-auto grid min-h-screen max-w-[1560px] grid-cols-1 lg:grid-cols-[minmax(0,1fr)_400px]">
+        <section className="flex min-h-screen flex-col border-r border-[#e2dacf]">
+          <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2dacf] bg-[#faf7f2]/95 px-6 py-4 backdrop-blur-xs">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[#b44b32]">
+              <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-[#c84b31]">
                 Twiggy Genie
               </p>
-              <h1 className="mt-1 text-2xl font-semibold">
-                What should we order?
+              <h1 className="mt-0.5 text-xl font-semibold sm:text-2xl">
+                Safe AI food ordering over MCP
               </h1>
             </div>
-            <span className="rounded-full bg-[#dff0e5] px-3 py-1 text-xs font-semibold text-[#276746]">
-              MCP live
-            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {profile && (
+                <button
+                  type="button"
+                  onClick={() => setShowProfileModal(true)}
+                  className="rounded-full border border-[#d6cec1] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#1b2631] transition hover:border-[#c84b31]"
+                >
+                  <span className="capitalize">{profile.diet}</span> · {profile.city} · ₹{profile.budget}
+                  {profile.allergens.length > 0 && (
+                    <span className="ml-1.5 text-[#c84b31]">
+                      · No {profile.allergens.join(", ")}
+                    </span>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowMcpModal(true)}
+                className="flex items-center gap-1.5 rounded-full bg-[#e3f4ea] px-3.5 py-1.5 text-xs font-semibold text-[#185237] transition hover:bg-[#d1ecdc]"
+              >
+                <span className="h-2 w-2 rounded-full bg-[#1f6e4a]" />
+                Connect MCP
+              </button>
+            </div>
           </header>
 
-          <div className="flex-1 space-y-5 overflow-y-auto px-6 py-8">
+          <div className="flex-1 space-y-5 overflow-y-auto px-5 py-6 sm:px-8">
             {messages.length === 0 && (
-              <div className="max-w-xl rounded-3xl bg-white p-6 shadow-sm">
-                <p className="text-lg font-medium">
-                  Try: “Order something spicy under ₹300, no peanuts, I’m vegetarian.”
-                </p>
-                {!authReady && !authError && (
-                  <p className="mt-3 text-sm text-[#68727d]">
-                    Starting your demo profile...
+              <div className="mx-auto mt-4 max-w-2xl space-y-5">
+                <div className="rounded-3xl border border-[#e7dfd3] bg-white p-6 shadow-xs">
+                  <div className="inline-flex items-center gap-2 rounded-full bg-[#fef0eb] px-3 py-1 text-xs font-semibold text-[#c84b31]">
+                    {mealContext
+                      ? `Good ${mealContext.period} · ${mealContext.hourIST}:00 IST`
+                      : "Twiggy Genie · Live MCP Agent"}
+                  </div>
+                  <h2 className="mt-3 text-xl font-semibold">
+                    What are you craving today?
+                  </h2>
+                  <p className="mt-2 text-sm leading-6 text-[#5c6773]">
+                    Genie talks directly to your live{" "}
+                    <code className="rounded bg-[#f2ede4] px-1.5 py-0.5 text-xs">
+                      /mcp
+                    </code>{" "}
+                    server. Every dish check, allergen block, diet guardrail,
+                    ₹2,000 double-confirm, and single-use confirmation ID is
+                    enforced in server code.
                   </p>
-                )}
-                {authError && (
-                  <p className="mt-3 text-sm text-[#a13b27]">
-                    {authError}
-                  </p>
-                )}
-                <p className="mt-3 text-sm text-[#68727d]">
-                  Genie will search, enforce your profile, preview the cart,
-                  and wait for your explicit yes before placing an order.
-                </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {quickPrompts.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      disabled={!profile}
+                      onClick={() => submitPrompt(prompt)}
+                      className="rounded-2xl border border-[#e2dacf] bg-white px-4 py-3.5 text-left text-sm text-[#1b2631] transition hover:border-[#c84b31] hover:bg-[#fffaf7] disabled:opacity-50"
+                    >
+                      “{prompt}”
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -238,40 +667,62 @@ export default function GenieChat() {
                 key={message.id}
                 className={
                   message.role === "user"
-                    ? "ml-auto max-w-[80%] rounded-3xl bg-[#1f2933] px-5 py-3 text-white"
-                    : "max-w-[85%]"
+                    ? "ml-auto max-w-[82%] rounded-3xl rounded-br-md bg-[#1b2631] px-5 py-3 text-white shadow-xs"
+                    : "max-w-[88%] space-y-2.5"
                 }
               >
                 {message.parts.map((part, index) => {
                   if (part.type === "text") {
                     return (
-                      <p
+                      <div
                         key={`${message.id}-${index}`}
-                        className="whitespace-pre-wrap text-[15px] leading-7"
+                        className={`whitespace-pre-wrap text-[15px] leading-7 ${
+                          message.role === "assistant"
+                            ? "rounded-3xl rounded-bl-md border border-[#e7dfd3] bg-white px-5 py-3.5 shadow-xs"
+                            : ""
+                        }`}
                       >
                         {part.text}
-                      </p>
+                      </div>
                     );
                   }
                   if (isToolPart(part)) {
                     const name =
                       part.type === "dynamic-tool"
-                        ? toolName(part.type, part.toolName)
-                        : toolName(part.type);
+                        ? getToolName(part.type, part.toolName)
+                        : getToolName(part.type);
+                    const summary = summarizeToolResult(name, part.output);
                     return (
                       <details
                         key={`${message.id}-${index}`}
-                        className="mt-3 rounded-2xl border border-[#ded7cc] bg-white p-4 text-sm"
+                        className="rounded-2xl border border-[#e2dacf] bg-white/80 text-xs"
                       >
-                        <summary className="cursor-pointer font-semibold">
-                          Tool: {name} · {part.state}
+                        <summary className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 font-medium">
+                          <span className="flex items-center gap-2">
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                !summary.ok
+                                  ? "bg-[#c84b31]"
+                                  : part.state === "output-available"
+                                    ? "bg-[#1f6e4a]"
+                                    : "animate-pulse bg-[#d48b28]"
+                              }`}
+                            />
+                            <code className="font-semibold text-[#1b2631]">
+                              {name}
+                            </code>
+                          </span>
+                          <span
+                            className={`truncate ${
+                              summary.ok ? "text-[#5c6773]" : "text-[#c84b31]"
+                            }`}
+                          >
+                            {summary.label}
+                          </span>
                         </summary>
-                        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap text-xs text-[#52606d]">
+                        <pre className="max-h-72 overflow-auto border-t border-[#ece6dc] bg-[#f7f4ee] p-3 text-[11px] text-[#485665]">
                           {JSON.stringify(
-                            {
-                              input: part.input,
-                              output: part.output,
-                            },
+                            { input: part.input, output: part.output },
                             null,
                             2,
                           )}
@@ -283,37 +734,128 @@ export default function GenieChat() {
                 })}
               </div>
             ))}
+
+            {status === "submitted" || status === "streaming" ? (
+              <div className="flex items-center gap-2 text-xs text-[#5c6773]">
+                <span className="h-2 w-2 animate-ping rounded-full bg-[#c84b31]" />
+                Genie is thinking with MCP tools...
+              </div>
+            ) : null}
+
+            {chatError && (
+              <div className="rounded-2xl border border-[#f2c0b4] bg-[#fdebe6] px-4 py-3 text-sm text-[#96321e]">
+                {chatError.message || "Genie encountered an error. Please try again."}
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
           </div>
+
+          {status === "ready" && toolState.lastPreviewMode !== "none" && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-[#e2dacf] bg-[#fffaf5] px-6 py-2.5">
+              {toolState.lastPreviewMode === "ready" && (
+                <>
+                  <span className="text-xs font-medium text-[#5c6773]">
+                    Preview ready (₹{toolState.lastPreviewTotal}):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => submitPrompt("Yes, please place the order.")}
+                    className="rounded-full bg-[#1f6e4a] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#185237]"
+                  >
+                    Yes, place order
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submitPrompt("No, cancel and clear my cart.")}
+                    className="rounded-full border border-[#d6cec1] bg-white px-4 py-1.5 text-xs font-semibold text-[#5c6773]"
+                  >
+                    Cancel
+                  </button>
+                </>
+              )}
+              {toolState.lastPreviewMode === "high_value" && (
+                <>
+                  <span className="text-xs font-semibold text-[#96321e]">
+                    Above ₹2,000 (₹{toolState.lastPreviewTotal}) — confirm explicitly:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      submitPrompt(
+                        "Yes, I confirm this high-value order above ₹2,000 and want to override my budget. Please show me the final preview.",
+                      )
+                    }
+                    className="rounded-full bg-[#c84b31] px-4 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Confirm above ₹2,000
+                  </button>
+                </>
+              )}
+              {toolState.lastPreviewMode === "budget" && (
+                <>
+                  <span className="text-xs font-semibold text-[#8a5216]">
+                    Above your profile budget (₹{toolState.lastPreviewTotal}):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      submitPrompt(
+                        "Yes, go ahead above my profile budget and generate the preview.",
+                      )
+                    }
+                    className="rounded-full bg-[#b86e1c] px-4 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Proceed above budget
+                  </button>
+                </>
+              )}
+            </div>
+          )}
 
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              if (
-                !input.trim() ||
-                status !== "ready" ||
-                !authReady
-              ) {
-                return;
-              }
-              sendMessage({ text: input });
-              setInput("");
+              submitPrompt(input);
             }}
-            className="border-t border-[#d7d0c4] bg-[#f4f1ea] p-5"
+            className="border-t border-[#e2dacf] bg-[#faf7f2] px-5 py-4 sm:px-6"
           >
-            <div className="flex gap-3">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={startVoiceInput}
+                title="Voice order (English / Hinglish)"
+                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border text-lg transition ${
+                  listening
+                    ? "animate-pulse border-[#c84b31] bg-[#c84b31] text-white"
+                    : "border-[#d6cec1] bg-white text-[#1b2631] hover:border-[#c84b31]"
+                }`}
+              >
+                {listening ? "●" : "Mic"}
+              </button>
               <input
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
-                disabled={status !== "ready" || !authReady}
-                placeholder="Ask Genie for food..."
-                className="flex-1 rounded-2xl border border-[#c9c1b5] bg-white px-5 py-4 outline-none focus:border-[#b44b32]"
+                disabled={status !== "ready" || !profile}
+                placeholder="Order in English or Hinglish... e.g. 'make it two' or 'swap for less spicy'"
+                className="flex-1 rounded-2xl border border-[#d6cec1] bg-white px-4 py-3.5 text-sm outline-none focus:border-[#c84b31]"
               />
               <button
+                type="button"
+                onClick={() => setVoiceReply((v) => !v)}
+                title="Toggle spoken replies"
+                className={`hidden h-12 shrink-0 items-center rounded-2xl border px-3 text-xs font-semibold sm:flex ${
+                  voiceReply
+                    ? "border-[#1f6e4a] bg-[#e3f4ea] text-[#185237]"
+                    : "border-[#d6cec1] bg-white text-[#5c6773]"
+                }`}
+              >
+                {voiceReply ? "Audio On" : "Audio Off"}
+              </button>
+              <button
                 type="submit"
-                disabled={
-                  status !== "ready" || !authReady || !input.trim()
-                }
-                className="rounded-2xl bg-[#b44b32] px-6 py-4 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={status !== "ready" || !profile || !input.trim()}
+                className="h-12 shrink-0 rounded-2xl bg-[#c84b31] px-6 text-sm font-semibold text-white transition hover:bg-[#ad3e27] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Send
               </button>
@@ -321,61 +863,218 @@ export default function GenieChat() {
           </form>
         </section>
 
-        <aside className="min-h-screen bg-[#1f2933] p-6 text-white">
-          <h2 className="text-xl font-semibold">Live cart</h2>
-          {cart ? (
-            <div className="mt-5 rounded-3xl bg-white p-5 text-[#1f2933]">
-              {cart.items.map((item, index) => (
-                <div
-                  key={`${item.name}-${index}`}
-                  className="flex justify-between border-b border-[#eee9e2] py-3"
-                >
-                  <span>
-                    {item.quantity} × {item.name}
-                  </span>
-                  <span>₹{item.price * item.quantity}</span>
+        <aside className="flex min-h-screen flex-col bg-[#1b2631] p-6 text-white">
+          <div className="grid grid-cols-2 gap-1 rounded-2xl bg-[#273645] p-1">
+            <button
+              type="button"
+              onClick={() => setSidebarTab("cart")}
+              className={`rounded-xl py-2 text-xs font-semibold transition ${
+                sidebarTab === "cart"
+                  ? "bg-white text-[#1b2631]"
+                  : "text-[#bcccdc]"
+              }`}
+            >
+              Live Cart {cart && cart.items.length > 0 ? `(${cart.items.length})` : ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarTab("orders")}
+              className={`rounded-xl py-2 text-xs font-semibold transition ${
+                sidebarTab === "orders"
+                  ? "bg-white text-[#1b2631]"
+                  : "text-[#bcccdc]"
+              }`}
+            >
+              Orders {pastOrders.length > 0 ? `(${pastOrders.length})` : ""}
+            </button>
+          </div>
+
+          {sidebarTab === "cart" ? (
+            <div className="mt-5 flex-1 space-y-6">
+              {cart && cart.items.length > 0 ? (
+                <div className="rounded-3xl bg-white p-5 text-[#1b2631]">
+                  {cart.restaurantName && (
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#c84b31]">
+                      {cart.restaurantName}
+                    </p>
+                  )}
+                  <div className="mt-2 divide-y divide-[#eee9e2]">
+                    {cart.items.map((item, index) => (
+                      <div
+                        key={`${item.dishId || item.name}-${index}`}
+                        className="flex items-center justify-between gap-2 py-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">
+                            {item.name}
+                          </p>
+                          <p className="text-xs text-[#68727d]">
+                            ₹{item.price} each
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={cartBusy || !item.dishId}
+                            onClick={() =>
+                              updateManualQuantity(item.dishId, item.quantity - 1)
+                            }
+                            className="h-6 w-6 rounded-full bg-[#f0ebe2] text-xs font-bold hover:bg-[#e2dacf] disabled:opacity-40"
+                          >
+                            -
+                          </button>
+                          <span className="w-5 text-center text-xs font-semibold">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={cartBusy || !item.dishId}
+                            onClick={() =>
+                              updateManualQuantity(item.dishId, item.quantity + 1)
+                            }
+                            className="h-6 w-6 rounded-full bg-[#f0ebe2] text-xs font-bold hover:bg-[#e2dacf] disabled:opacity-40"
+                          >
+                            +
+                          </button>
+                        </div>
+                        <span className="text-sm font-semibold">
+                          ₹{item.price * item.quantity}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex justify-between border-t border-[#e2dacf] pt-4 text-base font-semibold">
+                    <span>Total</span>
+                    <span>₹{cart.total}</span>
+                  </div>
+                  {typeof cart.etaMinutes === "number" && cart.etaMinutes > 0 && (
+                    <p className="mt-1 text-xs text-[#5c6773]">
+                      Estimated delivery: ~{cart.etaMinutes} min
+                    </p>
+                  )}
+                  {cart.requiresHighValueConfirmation && (
+                    <p className="mt-3 rounded-xl bg-[#fdebe6] p-3 text-xs font-medium text-[#96321e]">
+                      Above ₹2,000 — requires a second explicit confirmation.
+                    </p>
+                  )}
+                  {cart.profileBudgetExceeded &&
+                    !cart.requiresHighValueConfirmation && (
+                      <p className="mt-3 rounded-xl bg-[#fff4e5] p-3 text-xs font-medium text-[#8a5216]">
+                        Exceeds your profile budget (₹{profile?.budget}).
+                      </p>
+                    )}
+                  <div className="mt-4 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={status !== "ready"}
+                      onClick={() => submitPrompt("Preview my order")}
+                      className="flex-1 rounded-xl bg-[#c84b31] py-2 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      Preview order
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cartBusy}
+                      onClick={clearManualCart}
+                      className="rounded-xl border border-[#d6cec1] px-3 py-2 text-xs font-semibold text-[#5c6773]"
+                    >
+                      Clear
+                    </button>
+                  </div>
                 </div>
-              ))}
-              <div className="flex justify-between pt-4 text-lg font-semibold">
-                <span>Total</span>
-                <span>₹{cart.total}</span>
+              ) : (
+                <div className="rounded-3xl border border-dashed border-[#3b4f63] p-6 text-center text-sm text-[#9fb3c8]">
+                  Your cart is empty. Ask Genie for something tasty!
+                </div>
+              )}
+
+              <div>
+                <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-[#9fb3c8]">
+                  Live order status
+                </h2>
+                {activeOrder ? (
+                  <OrderTracker
+                    key={activeOrder.id}
+                    order={activeOrder}
+                    onStatusUpdate={handleOrderStatusUpdate}
+                  />
+                ) : (
+                  <p className="text-xs text-[#829ab1]">
+                    No active order yet. Place an order to watch live SSE status
+                    updates.
+                  </p>
+                )}
               </div>
-              {cart.profileBudgetExceeded && (
-                <p className="mt-3 rounded-xl bg-[#fff1e8] p-3 text-sm text-[#8a3d28]">
-                  This exceeds your profile budget.
+            </div>
+          ) : (
+            <div className="mt-5 flex-1 space-y-3 overflow-y-auto">
+              {pastOrders.length === 0 ? (
+                <p className="text-xs text-[#829ab1]">
+                  Your past orders will show up here for quick reordering and
+                  preference memory.
                 </p>
+              ) : (
+                pastOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="rounded-2xl bg-[#273645] p-4 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-white">
+                        {ord.restaurantName ?? "Twiggy Order"}
+                      </span>
+                      <span className="rounded-full bg-[#3b4f63] px-2 py-0.5 text-[10px] font-semibold">
+                        {ord.status.replaceAll("_", " ")}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[#bcccdc]">
+                      {ord.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")}
+                    </p>
+                    <div className="mt-3 flex items-center justify-between">
+                      <span className="font-semibold text-white">
+                        ₹{ord.total}
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedOrder({
+                              toolCount: toolState.toolCount,
+                              order: ord,
+                            });
+                            setSidebarTab("cart");
+                          }}
+                          className="rounded-lg bg-[#3b4f63] px-2.5 py-1 font-semibold hover:bg-[#4c647d]"
+                        >
+                          Track
+                        </button>
+                        <button
+                          type="button"
+                          disabled={status !== "ready"}
+                          onClick={() =>
+                            submitPrompt(
+                              `Order my usual again from ${ord.restaurantName ?? "that restaurant"}: ${ord.items.map((i) => `${i.quantity} ${i.name}`).join(", ")}`,
+                            )
+                          }
+                          className="rounded-lg bg-[#c84b31] px-2.5 py-1 font-semibold text-white disabled:opacity-50"
+                        >
+                          Reorder
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))
               )}
             </div>
-          ) : (
-            <p className="mt-5 text-sm text-[#c9d1d9]">
-              Your cart preview will appear here.
-            </p>
           )}
 
-          <h2 className="mt-10 text-xl font-semibold">Order status</h2>
-          {order ? (
-            <div className="mt-5 rounded-3xl bg-[#31404f] p-5">
-              <p className="text-xs uppercase tracking-wider text-[#c9d1d9]">
-                {order.status}
-              </p>
-              <p className="mt-2 text-lg font-semibold">₹{order.total}</p>
-              <p className="mt-2 break-all text-xs text-[#c9d1d9]">
-                {order.id}
-              </p>
-            </div>
-          ) : (
-            <p className="mt-5 text-sm text-[#c9d1d9]">
-              No active order yet.
+          <div className="mt-6 rounded-2xl border border-[#334659] p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[#9fb3c8]">
+              MCP Tool Trace
             </p>
-          )}
-
-          <div className="mt-10 rounded-3xl border border-[#566270] p-5">
-            <p className="text-xs uppercase tracking-wider text-[#c9d1d9]">
-              Tool trace
-            </p>
-            <p className="mt-2 text-2xl font-semibold">{toolParts.length}</p>
-            <p className="mt-1 text-sm text-[#c9d1d9]">
-              MCP calls in this conversation
+            <p className="mt-1 text-2xl font-semibold">{toolState.toolCount}</p>
+            <p className="text-xs text-[#829ab1]">
+              Authenticated calls in this chat
             </p>
           </div>
         </aside>

@@ -6,8 +6,6 @@ export default defineConfig({
     path: "src/db/prisma/migrations",
   },
   datasource: {
-    url:
-      process.env.DATABASE_URL ??
-      "postgresql://user:pass@localhost:5432/twiggy",
+    url: process.env.DATABASE_URL ?? "",
   },
 });

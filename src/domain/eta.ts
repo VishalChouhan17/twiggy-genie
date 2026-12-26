@@ -3,6 +3,12 @@ export type Coordinates = {
   lng: number;
 };
 
+export type EtaDetails = {
+  distanceKm: number;
+  travelMinutes: number;
+  etaMinutes: number;
+};
+
 function toRadians(value: number) {
   return (value * Math.PI) / 180;
 }
@@ -30,11 +36,24 @@ export function calculateTravelMinutes(
   return Math.ceil((distanceKm / averageSpeedKmH) * 60);
 }
 
+export function calculateEtaDetails(
+  prepMinutes: number,
+  restaurant: Coordinates,
+  user: Coordinates,
+): EtaDetails {
+  const distanceKm = haversineDistanceKm(restaurant, user);
+  const travelMinutes = calculateTravelMinutes(distanceKm);
+  return {
+    distanceKm: Math.round(distanceKm * 100) / 100,
+    travelMinutes,
+    etaMinutes: prepMinutes + travelMinutes,
+  };
+}
+
 export function calculateEtaMinutes(
   prepMinutes: number,
   restaurant: Coordinates,
   user: Coordinates,
 ) {
-  const distanceKm = haversineDistanceKm(restaurant, user);
-  return prepMinutes + calculateTravelMinutes(distanceKm);
+  return calculateEtaDetails(prepMinutes, restaurant, user).etaMinutes;
 }

@@ -2,29 +2,26 @@ import { Diet } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { z, ZodError } from "zod";
 import { prisma } from "@/db/client";
+import {
+  getCityCoordinates,
+  normalizeAllergens,
+  normalizeCityName,
+} from "@/lib/cities";
 import { getSessionUserId } from "@/lib/session";
 
 const ProfileSchema = z.object({
   address: z.string().min(1),
   city: z.string().min(1),
-  lat: z.number(),
-  lng: z.number(),
+  lat: z.number().optional(),
+  lng: z.number().optional(),
   diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]),
   allergens: z.array(z.string()),
   budget: z.number().int().positive(),
 });
 
-async function requireUserId() {
-  const userId = await getSessionUserId();
-  if (!userId) {
-    return null;
-  }
-  return userId;
-}
-
 export async function GET() {
   try {
-    const userId = await requireUserId();
+    const userId = await getSessionUserId();
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
     }
@@ -60,39 +57,26 @@ export async function GET() {
 }
 
 export async function PUT(request: Request) {
-  const userId = await requireUserId();
+  const userId = await getSessionUserId();
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
   try {
-    let body;
-    try {
-      body = ProfileSchema.parse(await request.json());
-    } catch (error) {
-      if (error instanceof ZodError) {
-        return NextResponse.json(
-          { error: "Invalid profile.", issues: error.flatten() },
-          { status: 400 },
-        );
-      }
-      if (error instanceof SyntaxError) {
-        return NextResponse.json(
-          { error: "Invalid profile." },
-          { status: 400 },
-        );
-      }
-      throw error;
-    }
+    const body = ProfileSchema.parse(await request.json());
+    const city = normalizeCityName(body.city);
+    const defaultCoords = getCityCoordinates(city);
+    const allergens = normalizeAllergens(body.allergens);
+
     const user = await prisma.user.update({
       where: { id: userId },
       data: {
-        address: body.address,
-        city: body.city,
-        lat: body.lat,
-        lng: body.lng,
+        address: body.address.trim(),
+        city,
+        lat: body.lat ?? defaultCoords.lat,
+        lng: body.lng ?? defaultCoords.lng,
         diet: body.diet as Diet,
-        allergens: body.allergens,
+        allergens,
         budget: body.budget,
       },
       select: {
@@ -112,6 +96,12 @@ export async function PUT(request: Request) {
     if (error instanceof ZodError) {
       return NextResponse.json(
         { error: "Invalid profile.", issues: error.flatten() },
+        { status: 400 },
+      );
+    }
+    if (error instanceof SyntaxError) {
+      return NextResponse.json(
+        { error: "Invalid JSON body." },
         { status: 400 },
       );
     }

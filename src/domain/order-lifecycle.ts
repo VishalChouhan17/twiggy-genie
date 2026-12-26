@@ -7,6 +7,14 @@ export const STATUS_THRESHOLDS_SECONDS = {
   DELIVERED: 300,
 } as const;
 
+export const ORDER_STAGE_SEQUENCE: Array<Exclude<OrderStatus, "CANCELLED">> = [
+  "PLACED",
+  "ACCEPTED",
+  "PREPARING",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
+];
+
 export function deriveOrderStatus(
   placedAt: Date,
   now = new Date(),
@@ -36,31 +44,43 @@ export function deriveStatusTimeline(
   now = new Date(),
 ): Array<Exclude<OrderStatus, "CANCELLED">> {
   const current = deriveOrderStatus(placedAt, now);
-  const timeline: Array<Exclude<OrderStatus, "CANCELLED">> = ["PLACED"];
+  const currentIndex = ORDER_STAGE_SEQUENCE.indexOf(current);
+  return ORDER_STAGE_SEQUENCE.slice(0, currentIndex + 1);
+}
 
-  if (
-    current === "ACCEPTED" ||
-    current === "PREPARING" ||
-    current === "OUT_FOR_DELIVERY" ||
-    current === "DELIVERED"
-  ) {
-    timeline.push("ACCEPTED");
+export function getStatusTimestamp(
+  placedAt: Date,
+  status: Exclude<OrderStatus, "CANCELLED">,
+): Date {
+  if (status === "PLACED") {
+    return placedAt;
   }
-  if (
-    current === "PREPARING" ||
-    current === "OUT_FOR_DELIVERY" ||
-    current === "DELIVERED"
-  ) {
-    timeline.push("PREPARING");
-  }
-  if (current === "OUT_FOR_DELIVERY" || current === "DELIVERED") {
-    timeline.push("OUT_FOR_DELIVERY");
-  }
-  if (current === "DELIVERED") {
-    timeline.push("DELIVERED");
-  }
+  return new Date(placedAt.getTime() + STATUS_THRESHOLDS_SECONDS[status] * 1_000);
+}
 
-  return timeline;
+export function getNextStatusInfo(
+  placedAt: Date,
+  now = new Date(),
+): {
+  nextStatus: Exclude<OrderStatus, "CANCELLED"> | null;
+  secondsToNextStatus: number | null;
+} {
+  const current = deriveOrderStatus(placedAt, now);
+  const currentIndex = ORDER_STAGE_SEQUENCE.indexOf(current);
+  if (currentIndex === ORDER_STAGE_SEQUENCE.length - 1) {
+    return { nextStatus: null, secondsToNextStatus: null };
+  }
+  const nextStatus = ORDER_STAGE_SEQUENCE[currentIndex + 1];
+  const elapsedSeconds = Math.max(
+    0,
+    Math.floor((now.getTime() - placedAt.getTime()) / 1_000),
+  );
+  const threshold =
+    nextStatus === "PLACED" ? 0 : STATUS_THRESHOLDS_SECONDS[nextStatus];
+  return {
+    nextStatus,
+    secondsToNextStatus: Math.max(0, threshold - elapsedSeconds),
+  };
 }
 
 export function canCancelStatus(status: OrderStatus) {
