@@ -116,7 +116,7 @@ Required environment variables:
 DATABASE_URL=
 JWT_SECRET=
 GOOGLE_GENERATIVE_AI_API_KEY=
-GOOGLE_AI_MODEL=gemini-4-hydrogen
+GOOGLE_AI_MODEL=gemini-3-flash-preview
 APP_URL=http://localhost:3000
 MCP_RESOURCE_URL=http://localhost:3000/mcp
 ```

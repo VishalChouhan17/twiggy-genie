@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import intents from "../../data/intents.json";
 import { evaluateDiet, findAllergenViolations } from "@/domain/policy";
+import { resolveGeminiModel } from "@/lib/model";
 import type { Diet, VegType } from "@prisma/client";
 
 type Intent = {
@@ -332,7 +333,7 @@ async function runIntent(intent: Intent): Promise<EvalResult> {
   try {
     const tools = await mcpClient.tools();
     const result = streamText({
-      model: google(process.env.GOOGLE_AI_MODEL ?? "gemini-4-hydrogen"),
+      model: google(resolveGeminiModel()),
       system: [
         "You are Genie, Twiggy's safe food-ordering assistant.",
         `User profile: city=${intent.profile.city}, diet=${intent.profile.diet}, allergens=${intent.profile.allergens.join(",") || "none"}, budget=₹${intent.profile.budget ?? 500}.`,

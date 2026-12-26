@@ -12,6 +12,7 @@ import { getPreferenceSummary, getUserProfile } from "@/db/repositories";
 import { getMealPeriodIST } from "@/domain/hinglish";
 import { signAccessToken } from "@/lib/auth";
 import { getAppOrigin } from "@/lib/base-url";
+import { resolveGeminiModel } from "@/lib/model";
 import { getSessionUserId } from "@/lib/session";
 
 export const maxDuration = 60;
@@ -158,10 +159,9 @@ export async function POST(request: Request) {
 
     try {
       const tools = await mcpClient.tools();
+      const modelName = resolveGeminiModel();
       const result = streamText({
-        model: google(
-          process.env.GOOGLE_AI_MODEL ?? "gemini-4-hydrogen",
-        ),
+        model: google(modelName),
         system: systemPrompt,
         messages: await convertToModelMessages(validation.data),
         tools,
@@ -174,8 +174,15 @@ export async function POST(request: Request) {
           await closeClient();
         },
         onError: (error) => {
-          console.error("Genie stream failed.", error);
+          console.error("Genie stream failed.", { modelName, error });
           void closeClient();
+          const message = error instanceof Error ? error.message : "";
+          if (message.includes("429") || message.toLowerCase().includes("quota")) {
+            return "Rate limit reached. Please wait a few seconds and try again.";
+          }
+          if (message.includes("503") || message.toLowerCase().includes("demand")) {
+            return "The AI model is temporarily busy. Please try again in a moment.";
+          }
           return "Genie could not complete this request. Please try again.";
         },
       });
