@@ -844,8 +844,11 @@ export default function GenieChat() {
     }
   }
 
+  // useChat reports "error" after a failed request; the chat must stay usable so the user can retry.
+  const chatIdle = status === "ready" || status === "error";
+
   function submitPrompt(text: string) {
-    if (!text.trim() || status !== "ready" || !profile) return;
+    if (!text.trim() || !chatIdle || !profile) return;
     setActionError("");
     sendMessage({ text: text.trim() });
     setInput("");
@@ -1196,7 +1199,7 @@ export default function GenieChat() {
             <div ref={messagesEndRef} />
           </div>
 
-          {(status === "ready" && effectivePreview.mode !== "none") || actionError ? (
+          {(chatIdle && effectivePreview.mode !== "none") || actionError ? (
             <div className="flex flex-wrap items-center gap-2 border-t border-[#e2dacf] bg-[#fffaf5] px-6 py-2.5">
               {actionError && (
                 <span className="w-full text-xs font-medium text-[#96321e]">
@@ -1277,7 +1280,7 @@ export default function GenieChat() {
             }}
             className="border-t border-[#e2dacf] bg-[#faf7f2] px-5 pb-4 pt-3 sm:px-6"
           >
-            <SmartChips chips={smartChips} disabled={status !== "ready" || actionBusy} />
+            <SmartChips chips={smartChips} disabled={!chatIdle || actionBusy} />
             <div className="flex items-center gap-2 rounded-2xl border border-[#d6cec1] bg-white p-1.5 transition focus-within:border-primary focus-within:shadow-sm">
               <button
                 type="button"
@@ -1313,7 +1316,7 @@ export default function GenieChat() {
                     event.preventDefault();
                   }
                 }}
-                disabled={status !== "ready" || !profile}
+                disabled={!chatIdle || !profile}
                 autoComplete="off"
                 placeholder={
                   listening
@@ -1340,7 +1343,7 @@ export default function GenieChat() {
               </button>
               <button
                 type="submit"
-                disabled={status !== "ready" || !profile || !input.trim()}
+                disabled={!chatIdle || !profile || !input.trim()}
                 aria-label="Send message"
                 className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition hover:bg-[#ad3e27] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -1477,7 +1480,7 @@ export default function GenieChat() {
                   <div className="mt-4 flex gap-2">
                     <button
                       type="button"
-                      disabled={status !== "ready" || actionBusy}
+                      disabled={!chatIdle || actionBusy}
                       onClick={() => {
                         setCartOpen(false);
                         void handleDirectPreview();
@@ -1571,7 +1574,7 @@ export default function GenieChat() {
                         </button>
                         <button
                           type="button"
-                          disabled={status !== "ready"}
+                          disabled={!chatIdle}
                           onClick={() =>
                             submitPrompt(
                               `Order my usual again from ${ord.restaurantName ?? "that restaurant"}: ${ord.items.map((i) => `${i.quantity} ${i.name}`).join(", ")}`,
