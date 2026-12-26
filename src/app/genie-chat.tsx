@@ -7,10 +7,41 @@ import {
   type UIDataTypes,
   type UITools,
 } from "ai";
+import {
+  ArrowUp,
+  Cake,
+  ChefHat,
+  Clock,
+  Fish,
+  Flame,
+  IndianRupee,
+  Leaf,
+  Mic,
+  MicOff,
+  Plug,
+  ReceiptText,
+  Salad,
+  ShoppingBag,
+  Soup,
+  Sparkles,
+  Trash2,
+  Truck,
+  UtensilsCrossed,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getMealPeriodIST } from "@/domain/hinglish";
 import { ToolEnvelopeSchema } from "@/domain/schemas";
 import AuthModal, { type UserProfile } from "./components/auth-modal";
+import DishResults, {
+  groupsFromToolData,
+  type DishCard,
+} from "./components/dish-results";
+import RichText from "./components/rich-text";
+import SmartChips, { type SmartChip } from "./components/smart-chips";
+import ToastStack, { useToasts } from "./components/toast-stack";
 import McpConnectModal from "./components/mcp-connect-modal";
 import OrderTracker, {
   type LiveOrderSnapshot,
@@ -269,6 +300,10 @@ export default function GenieChat() {
   } | null>(null);
   const [listening, setListening] = useState(false);
   const [voiceReply, setVoiceReply] = useState(false);
+  const [busyDishId, setBusyDishId] = useState<string | null>(null);
+  const [cartOpen, setCartOpen] = useState(false);
+  const { toasts, push: pushToast, dismiss: dismissToast } = useToasts();
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const lastSpokenIdRef = useRef<string>("");
@@ -520,31 +555,84 @@ export default function GenieChat() {
     recognition.start();
   }
 
+  function resetDirectPreview() {
+    setDirectPreview({
+      toolCount: toolState.toolCount,
+      mode: "none",
+      confirmationId: null,
+      total: null,
+      etaMinutes: null,
+    });
+  }
+
   async function updateManualQuantity(dishId: string, quantity: number) {
     if (!dishId) return;
     setCartBusy(true);
+    setBusyDishId(dishId);
     try {
       const res = await fetch("/api/cart", {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ dishId, quantity }),
       });
-      if (res.ok) {
-        setManualCart({
-          toolCount: toolState.toolCount,
-          cart: cartFromData(await res.json()),
-        });
-        setDirectPreview({
-          toolCount: toolState.toolCount,
-          mode: "none",
-          confirmationId: null,
-          total: null,
-          etaMinutes: null,
-        });
+      const data = (await res.json()) as unknown;
+      if (!res.ok) {
+        const message =
+          isRecord(data) && typeof data.error === "string"
+            ? data.error
+            : "Couldn't update your cart.";
+        throw new Error(message);
       }
+      setManualCart({ toolCount: toolState.toolCount, cart: cartFromData(data) });
+      resetDirectPreview();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: err instanceof Error ? err.message : "Couldn't update your cart.",
+      });
     } finally {
       setCartBusy(false);
+      setBusyDishId(null);
     }
+  }
+
+  async function addDishToCart(dish: DishCard, restaurantName: string) {
+    if (!profile) return;
+    setBusyDishId(dish.id);
+    try {
+      const res = await fetch("/api/cart", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ dishId: dish.id, quantity: 1 }),
+      });
+      const data = (await res.json()) as unknown;
+      if (!res.ok) {
+        const message =
+          isRecord(data) && typeof data.error === "string"
+            ? data.error
+            : "Couldn't add this dish.";
+        throw new Error(message);
+      }
+      setManualCart({ toolCount: toolState.toolCount, cart: cartFromData(data) });
+      resetDirectPreview();
+      pushToast({
+        tone: "success",
+        title: `${dish.name} added from ${restaurantName}`,
+        action: { label: "View cart", onClick: () => openCart() },
+      });
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: err instanceof Error ? err.message : "Couldn't add this dish.",
+      });
+    } finally {
+      setBusyDishId(null);
+    }
+  }
+
+  function openCart() {
+    setSidebarTab("cart");
+    setCartOpen(true);
   }
 
   async function clearManualCart() {
@@ -771,8 +859,67 @@ export default function GenieChat() {
     `Something nice`,
   ];
 
+  const cravingTiles = [
+    { label: "Biryani", icon: Soup, prompt: "Show me the best biryani near me" },
+    { label: "South Indian", icon: UtensilsCrossed, prompt: "South Indian breakfast like dosa or idli" },
+    { label: "North Indian", icon: ChefHat, prompt: "North Indian meal under ₹350" },
+    { label: "Street Food", icon: Flame, prompt: "Spicy street food that arrives fast" },
+    { label: "Healthy", icon: Salad, prompt: "Something healthy and light" },
+    { label: "Seafood", icon: Fish, prompt: "Top rated seafood dishes" },
+    { label: "Chinese", icon: Soup, prompt: "Chinese food, medium spicy" },
+    { label: "Desserts", icon: Cake, prompt: "Something sweet for dessert" },
+  ];
+
+  const cartQuantities: Record<string, number> = {};
+  for (const item of cart?.items ?? []) {
+    if (item.dishId) cartQuantities[item.dishId] = item.quantity;
+  }
+  const cartItemCount = (cart?.items ?? []).reduce((sum, item) => sum + item.quantity, 0);
+  const hasCartItems = cartItemCount > 0;
+  const orderInFlight =
+    !!activeOrder && !["delivered", "cancelled"].includes(String(activeOrder.status));
+
+  const smartChips: SmartChip[] = [];
+  if (profile && messages.length > 0 && effectivePreview.mode === "none") {
+    if (hasCartItems) {
+      smartChips.push({
+        label: `Checkout · ₹${cart?.total ?? 0}`,
+        icon: ReceiptText,
+        primary: true,
+        onSelect: () => void handleDirectPreview(),
+      });
+    }
+    if (orderInFlight) {
+      smartChips.push({
+        label: "Where is my order?",
+        icon: Truck,
+        onSelect: () => submitPrompt("Where is my latest order right now?"),
+      });
+    }
+    const refinements: [string, typeof Leaf, string][] = [
+      ["Cheaper", IndianRupee, "Show me cheaper options"],
+      ["Faster", Clock, "Show options that arrive faster"],
+      ["Less spicy", Leaf, "Swap for something less spicy"],
+      ["More spicy", Flame, "Make it spicier"],
+      ["Surprise me", Sparkles, "Surprise me with something highly rated"],
+    ];
+    for (const [label, icon, prompt] of refinements) {
+      smartChips.push({ label, icon, onSelect: () => submitPrompt(prompt) });
+    }
+    if (hasCartItems) {
+      smartChips.push({
+        label: "Add a dessert",
+        icon: Cake,
+        onSelect: () => submitPrompt("Add a dessert from the same restaurant"),
+      });
+    }
+  }
+
+  const chatBusy = status === "submitted" || status === "streaming";
+
   return (
     <main className="min-h-screen bg-[#faf7f2] text-[#1b2631]">
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
       {!profileLoading && !profile && (
         <AuthModal
           mode="auth"
@@ -834,8 +981,25 @@ export default function GenieChat() {
                 onClick={() => setShowMcpModal(true)}
                 className="flex items-center gap-1.5 rounded-full bg-[#e3f4ea] px-3.5 py-1.5 text-xs font-semibold text-[#185237] transition hover:bg-[#d1ecdc]"
               >
-                <span className="h-2 w-2 rounded-full bg-[#1f6e4a]" />
+                <Plug className="size-3.5" aria-hidden />
                 Connect MCP
+              </button>
+              <button
+                type="button"
+                onClick={openCart}
+                aria-label={`Open cart, ${cartItemCount} items`}
+                className="relative flex items-center gap-1.5 rounded-full bg-ink px-3.5 py-1.5 text-xs font-semibold text-ink-foreground transition hover:bg-ink-soft lg:hidden"
+              >
+                <ShoppingBag className="size-3.5" aria-hidden />
+                {hasCartItems ? `₹${cart?.total ?? 0}` : "Cart"}
+                {hasCartItems && (
+                  <span
+                    key={cartItemCount}
+                    className="absolute -right-1.5 -top-1.5 flex size-5 animate-pop items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground"
+                  >
+                    {cartItemCount}
+                  </span>
+                )}
               </button>
             </div>
           </header>
@@ -863,18 +1027,50 @@ export default function GenieChat() {
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {quickPrompts.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      disabled={!profile}
-                      onClick={() => submitPrompt(prompt)}
-                      className="rounded-2xl border border-[#e2dacf] bg-white px-4 py-3.5 text-left text-sm text-[#1b2631] transition hover:border-[#c84b31] hover:bg-[#fffaf7] disabled:opacity-50"
-                    >
-                      “{prompt}”
-                    </button>
-                  ))}
+                <div>
+                  <h3 className="mb-2.5 px-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    Tap a craving
+                  </h3>
+                  <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
+                    {cravingTiles.map((tile, index) => {
+                      const Icon = tile.icon;
+                      return (
+                        <button
+                          key={tile.label}
+                          type="button"
+                          disabled={!profile}
+                          onClick={() => submitPrompt(tile.prompt)}
+                          style={{ animationDelay: `${index * 35}ms` }}
+                          className="group flex animate-rise flex-col items-center gap-1.5 rounded-2xl border border-border bg-card px-1 py-3 text-[11px] font-semibold text-foreground transition hover:-translate-y-0.5 hover:border-primary active:scale-95 disabled:opacity-50"
+                        >
+                          <span className="flex size-9 items-center justify-center rounded-full bg-muted text-primary transition group-hover:bg-primary group-hover:text-primary-foreground">
+                            <Icon className="size-4" aria-hidden />
+                          </span>
+                          <span className="text-center leading-tight">{tile.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <h3 className="mb-2.5 px-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    Or just ask
+                  </h3>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {quickPrompts.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        disabled={!profile}
+                        onClick={() => submitPrompt(prompt)}
+                        className="flex items-start gap-2.5 rounded-2xl border border-[#e2dacf] bg-white px-4 py-3.5 text-left text-sm text-[#1b2631] transition hover:border-[#c84b31] hover:bg-[#fffaf7] disabled:opacity-50"
+                      >
+                        <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
@@ -884,8 +1080,8 @@ export default function GenieChat() {
                 key={message.id}
                 className={
                   message.role === "user"
-                    ? "ml-auto max-w-[82%] rounded-3xl rounded-br-md bg-[#1b2631] px-5 py-3 text-white shadow-xs"
-                    : "max-w-[88%] space-y-2.5"
+                    ? "ml-auto max-w-[82%] animate-rise rounded-3xl rounded-br-md bg-[#1b2631] px-5 py-3 text-white shadow-xs"
+                    : "flex max-w-full animate-rise flex-col gap-2.5 sm:max-w-[92%]"
                 }
               >
                 {message.parts.map((part, index) => {
@@ -899,7 +1095,7 @@ export default function GenieChat() {
                             : ""
                         }`}
                       >
-                        {part.text}
+                        <RichText text={part.text} />
                       </div>
                     );
                   }
@@ -909,11 +1105,17 @@ export default function GenieChat() {
                         ? getToolName(part.type, part.toolName)
                         : getToolName(part.type);
                     const summary = summarizeToolResult(name, part.output);
+                    const envelope =
+                      part.state === "output-available"
+                        ? ToolEnvelopeSchema.safeParse(part.output)
+                        : null;
+                    const dishGroups =
+                      envelope?.success && envelope.data.ok
+                        ? groupsFromToolData(name, envelope.data.data)
+                        : [];
                     return (
-                      <details
-                        key={`${message.id}-${index}`}
-                        className="rounded-2xl border border-[#e2dacf] bg-white/80 text-xs"
-                      >
+                      <div key={`${message.id}-${index}`} className="flex flex-col gap-2.5">
+                      <details className="rounded-2xl border border-[#e2dacf] bg-white/80 text-xs">
                         <summary className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 font-medium">
                           <span className="flex items-center gap-2">
                             <span
@@ -945,6 +1147,21 @@ export default function GenieChat() {
                           )}
                         </pre>
                       </details>
+                      {dishGroups.length > 0 && (
+                        <DishResults
+                          groups={dishGroups}
+                          cartQuantities={cartQuantities}
+                          busyDishId={busyDishId}
+                          disabled={!profile || cartBusy || chatBusy}
+                          onAdd={(dish, restaurantName) =>
+                            void addDishToCart(dish, restaurantName)
+                          }
+                          onChangeQuantity={(dishId, qty) =>
+                            void updateManualQuantity(dishId, qty)
+                          }
+                        />
+                      )}
+                      </div>
                     );
                   }
                   return null;
@@ -952,10 +1169,21 @@ export default function GenieChat() {
               </div>
             ))}
 
-            {status === "submitted" || status === "streaming" ? (
-              <div className="flex items-center gap-2 text-xs text-[#5c6773]">
-                <span className="h-2 w-2 animate-ping rounded-full bg-[#c84b31]" />
-                Genie is thinking with MCP tools...
+            {chatBusy ? (
+              <div
+                role="status"
+                className="flex w-fit animate-rise items-center gap-3 rounded-3xl rounded-bl-md border border-border bg-card px-4 py-3 text-xs text-muted-foreground"
+              >
+                <span className="flex items-center gap-1" aria-hidden>
+                  {[0, 1, 2].map((i) => (
+                    <span
+                      key={i}
+                      style={{ animationDelay: `${i * 0.15}s` }}
+                      className="size-1.5 animate-dot rounded-full bg-primary"
+                    />
+                  ))}
+                </span>
+                Genie is checking menus for you
               </div>
             ) : null}
 
@@ -1047,52 +1275,106 @@ export default function GenieChat() {
               event.preventDefault();
               submitPrompt(input);
             }}
-            className="border-t border-[#e2dacf] bg-[#faf7f2] px-5 py-4 sm:px-6"
+            className="border-t border-[#e2dacf] bg-[#faf7f2] px-5 pb-4 pt-3 sm:px-6"
           >
-            <div className="flex items-center gap-2.5">
+            <SmartChips chips={smartChips} disabled={status !== "ready" || actionBusy} />
+            <div className="flex items-center gap-2 rounded-2xl border border-[#d6cec1] bg-white p-1.5 transition focus-within:border-primary focus-within:shadow-sm">
               <button
                 type="button"
                 onClick={startVoiceInput}
                 title="Voice order (English / Hinglish)"
-                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border text-lg transition ${
+                aria-label={listening ? "Stop listening" : "Speak your order"}
+                aria-pressed={listening}
+                className={`flex size-10 shrink-0 items-center justify-center rounded-xl transition ${
                   listening
-                    ? "animate-pulse border-[#c84b31] bg-[#c84b31] text-white"
-                    : "border-[#d6cec1] bg-white text-[#1b2631] hover:border-[#c84b31]"
+                    ? "animate-pulse bg-primary text-primary-foreground"
+                    : "text-foreground hover:bg-muted"
                 }`}
               >
-                {listening ? "●" : "Mic"}
+                {listening ? (
+                  <MicOff className="size-5" aria-hidden />
+                ) : (
+                  <Mic className="size-5" aria-hidden />
+                )}
               </button>
+              <label htmlFor="genie-input" className="sr-only">
+                Message Genie
+              </label>
               <input
+                id="genie-input"
+                ref={inputRef}
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Enter" &&
+                    (event.nativeEvent.isComposing || event.keyCode === 229)
+                  ) {
+                    event.preventDefault();
+                  }
+                }}
                 disabled={status !== "ready" || !profile}
-                placeholder="Order in English or Hinglish... e.g. 'make it two' or 'swap for less spicy'"
-                className="flex-1 rounded-2xl border border-[#d6cec1] bg-white px-4 py-3.5 text-sm outline-none focus:border-[#c84b31]"
+                autoComplete="off"
+                placeholder={
+                  listening
+                    ? "Listening… speak your order"
+                    : "Try 'kuch teekha under ₹300' or 'make it two'"
+                }
+                className="min-w-0 flex-1 bg-transparent px-1 py-2.5 text-sm outline-none placeholder:text-muted-foreground"
               />
               <button
                 type="button"
                 onClick={() => setVoiceReply((v) => !v)}
                 title="Toggle spoken replies"
-                className={`hidden h-12 shrink-0 items-center rounded-2xl border px-3 text-xs font-semibold sm:flex ${
-                  voiceReply
-                    ? "border-[#1f6e4a] bg-[#e3f4ea] text-[#185237]"
-                    : "border-[#d6cec1] bg-white text-[#5c6773]"
+                aria-label={voiceReply ? "Turn off spoken replies" : "Turn on spoken replies"}
+                aria-pressed={voiceReply}
+                className={`flex size-10 shrink-0 items-center justify-center rounded-xl transition ${
+                  voiceReply ? "bg-success-soft text-success" : "text-muted-foreground hover:bg-muted"
                 }`}
               >
-                {voiceReply ? "Audio On" : "Audio Off"}
+                {voiceReply ? (
+                  <Volume2 className="size-5" aria-hidden />
+                ) : (
+                  <VolumeX className="size-5" aria-hidden />
+                )}
               </button>
               <button
                 type="submit"
                 disabled={status !== "ready" || !profile || !input.trim()}
-                className="h-12 shrink-0 rounded-2xl bg-[#c84b31] px-6 text-sm font-semibold text-white transition hover:bg-[#ad3e27] disabled:cursor-not-allowed disabled:opacity-50"
+                aria-label="Send message"
+                className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition hover:bg-[#ad3e27] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                Send
+                <ArrowUp className="size-5" aria-hidden />
               </button>
             </div>
           </form>
         </section>
 
-        <aside className="flex min-h-screen flex-col bg-[#1b2631] p-6 text-white">
+        {cartOpen && (
+          <button
+            type="button"
+            aria-label="Close cart"
+            onClick={() => setCartOpen(false)}
+            className="fixed inset-0 z-30 bg-ink/50 backdrop-blur-[2px] lg:hidden"
+          />
+        )}
+        <aside
+          aria-label="Cart and orders"
+          className={`fixed inset-y-0 right-0 z-40 flex w-[90%] max-w-sm flex-col overflow-y-auto bg-[#1b2631] p-6 text-white shadow-2xl transition-transform duration-300 lg:static lg:z-auto lg:min-h-screen lg:w-auto lg:max-w-none lg:translate-x-0 lg:shadow-none ${
+            cartOpen ? "translate-x-0" : "translate-x-full"
+          }`}
+        >
+          <div className="mb-4 flex items-center justify-between lg:hidden">
+            <p className="text-sm font-semibold">Your order</p>
+            <button
+              type="button"
+              onClick={() => setCartOpen(false)}
+              aria-label="Close cart"
+              className="rounded-lg p-1.5 text-[#9fb3c8] hover:bg-ink-soft hover:text-ink-foreground"
+            >
+              <X className="size-5" aria-hidden />
+            </button>
+          </div>
           <div className="grid grid-cols-2 gap-1 rounded-2xl bg-[#273645] p-1">
             <button
               type="button"
@@ -1196,24 +1478,34 @@ export default function GenieChat() {
                     <button
                       type="button"
                       disabled={status !== "ready" || actionBusy}
-                      onClick={() => void handleDirectPreview()}
-                      className="flex-1 rounded-xl bg-[#c84b31] py-2 text-xs font-semibold text-white disabled:opacity-50"
+                      onClick={() => {
+                        setCartOpen(false);
+                        void handleDirectPreview();
+                      }}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#c84b31] py-2.5 text-xs font-semibold text-white transition hover:bg-[#ad3e27] active:scale-[0.98] disabled:opacity-50"
                     >
+                      <ReceiptText className="size-4" aria-hidden />
                       {actionBusy ? "Loading..." : "Preview order"}
                     </button>
                     <button
                       type="button"
                       disabled={cartBusy}
                       onClick={clearManualCart}
-                      className="rounded-xl border border-[#d6cec1] px-3 py-2 text-xs font-semibold text-[#5c6773]"
+                      aria-label="Clear cart"
+                      className="flex items-center gap-1 rounded-xl border border-[#d6cec1] px-3 py-2 text-xs font-semibold text-[#5c6773] transition hover:border-primary hover:text-primary"
                     >
+                      <Trash2 className="size-3.5" aria-hidden />
                       Clear
                     </button>
                   </div>
                 </div>
               ) : (
-                <div className="rounded-3xl border border-dashed border-[#3b4f63] p-6 text-center text-sm text-[#9fb3c8]">
-                  Your cart is empty. Ask Genie for something tasty!
+                <div className="flex flex-col items-center gap-2 rounded-3xl border border-dashed border-[#3b4f63] p-6 text-center text-sm text-[#9fb3c8]">
+                  <ShoppingBag className="size-6" aria-hidden />
+                  <p>Your cart is empty.</p>
+                  <p className="text-xs leading-relaxed">
+                    Ask Genie or tap a craving, then hit <strong className="text-ink-foreground">Add</strong> on any dish card.
+                  </p>
                 </div>
               )}
 
