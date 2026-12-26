@@ -8,8 +8,11 @@
   "overrides": {
     "tar": "8.2.1"
   },
+  "optionalDependencies": {
+    "@next/swc-linux-x64-gnu": "16.5.3"
+  },
   "scripts": {
-    "dev": "next dev --webpack",
+    "dev": "next dev",
     "build": "prisma7 generate && next build",
     "start": "next start",
     "lint": "eslint",

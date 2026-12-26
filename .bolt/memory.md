@@ -27,11 +27,14 @@
 - Installed `lucide-react` for icons.
 - Codebase had pre-existing typecheck failures from missing generated Prisma/data client; fixed via regeneration — build and typecheck pass.
 - Single large client component holds chat panel + sidebar; modals and tracker are separate components.
-- Turbopack does not work in this environment; dev script switched to Webpack. Tailwind config was Turbopack-specific, so it was moved to the standard PostCSS setup for compatibility. Production build passes with Webpack.
+- Preview/environment: the preview server runs plain `next dev` directly, ignoring the project's dev script and its flags — fixes must work with Turbopack defaults, not the dev script.
+- Turbopack initially crashed: native Turbopack/SWC bindings were missing on this Linux environment, causing a fallback mode Turbopack rejects. Fixed by installing the platform-specific binding and registering it as an optional dependency (npm auto-skips it on Mac/Windows), then restoring the original Turbopack config and dev script. Production build verified.
+- Earlier workaround (switching dev script to Webpack + standard PostCSS Tailwind setup) was reverted in favor of the binding fix; Turbopack-specific Tailwind config is back in place.
 
 ## Open questions & assumptions
 
 - Backend/agent logic untouched; not yet validated end-to-end after the UI rewrite (only typecheck + build).
 - Assumed bundled docs reflect correct font/metadata conventions for this Next.js version.
 - Whether evaluators require any specific branding or demo data is unknown.
-- Verify all styles load correctly under the Webpack + PostCSS Tailwind setup after the preview comes up.
+- Confirm the preview now renders under Turbopack; first load may be slow while it compiles.
+- Verify Tailwind styles load correctly with the restored Turbopack config after the preview comes up.
