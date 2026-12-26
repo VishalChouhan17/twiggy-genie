@@ -1,4 +1,4 @@
-import { defineConfig, env } from "@prisma/prisma7/config";
+import { defineConfig } from "@prisma/prisma7/config";
 
 export default defineConfig({
   schema: "src/db/prisma/schema.prisma",
@@ -6,6 +6,8 @@ export default defineConfig({
     path: "src/db/prisma/migrations",
   },
   datasource: {
-    url: env("DATABASE_URL"),
+    url:
+      process.env.DATABASE_URL ??
+      "postgresql://user:pass@localhost:5432/twiggy",
   },
 });

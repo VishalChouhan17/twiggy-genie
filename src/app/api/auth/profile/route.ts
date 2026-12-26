@@ -23,26 +23,40 @@ async function requireUserId() {
 }
 
 export async function GET() {
-  const userId = await requireUserId();
-  if (!userId) {
-    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  }
+  try {
+    const userId = await requireUserId();
+    if (!userId) {
+      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+    }
 
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: {
-      id: true,
-      email: true,
-      address: true,
-      city: true,
-      lat: true,
-      lng: true,
-      diet: true,
-      allergens: true,
-      budget: true,
-    },
-  });
-  return NextResponse.json({ profile: user });
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        address: true,
+        city: true,
+        lat: true,
+        lng: true,
+        diet: true,
+        allergens: true,
+        budget: true,
+      },
+    });
+    if (!user) {
+      return NextResponse.json(
+        { error: "User profile was not found." },
+        { status: 404 },
+      );
+    }
+    return NextResponse.json({ profile: user });
+  } catch (error) {
+    console.error("Profile read failed.", error);
+    return NextResponse.json(
+      { error: "Unable to read profile." },
+      { status: 500 },
+    );
+  }
 }
 
 export async function PUT(request: Request) {
@@ -52,7 +66,24 @@ export async function PUT(request: Request) {
   }
 
   try {
-    const body = ProfileSchema.parse(await request.json());
+    let body;
+    try {
+      body = ProfileSchema.parse(await request.json());
+    } catch (error) {
+      if (error instanceof ZodError) {
+        return NextResponse.json(
+          { error: "Invalid profile.", issues: error.flatten() },
+          { status: 400 },
+        );
+      }
+      if (error instanceof SyntaxError) {
+        return NextResponse.json(
+          { error: "Invalid profile." },
+          { status: 400 },
+        );
+      }
+      throw error;
+    }
     const user = await prisma.user.update({
       where: { id: userId },
       data: {

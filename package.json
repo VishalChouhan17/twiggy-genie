@@ -16,7 +16,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prisma:generate": "prisma7 generate",
-    "prisma:migrate": "node --env-file=.env ./node_modules/@prisma/prisma7/build/prisma7.js db push",
+    "prisma:migrate": "node --env-file-if-exists=.env.local --env-file-if-exists=.env ./node_modules/@prisma/prisma7/build/prisma7.js db push",
     "db:seed": "tsx src/db/seed.ts",
     "evals": "tsx src/evals/run.ts"
   },
@@ -44,7 +44,7 @@
     "@types/node": "^22.20.8",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "eslint": "^10",
+    "eslint": "^9.39.5",
     "eslint-config-next": "16.5.3",
     "tailwindcss": "4.3.3",
     "tsx": "^4.23.16",

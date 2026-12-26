@@ -601,6 +601,24 @@ export async function placeOrder(
       );
     }
 
+    const consumed = await tx.confirmation.updateMany({
+      where: {
+        id: confirmation.id,
+        userId,
+        usedAt: null,
+        expiresAt: { gt: now },
+      },
+      data: {
+        usedAt: now,
+      },
+    });
+    if (consumed.count !== 1) {
+      throw new CommerceError(
+        "CONFIRMATION_INVALID",
+        "The confirmation id is invalid, expired, or already used.",
+      );
+    }
+
     if (
       currentTotal > 2_000 &&
       !confirmation.highValueConfirmation

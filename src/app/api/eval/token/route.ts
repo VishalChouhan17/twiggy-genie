@@ -23,7 +23,24 @@ const CITY_COORDINATES: Record<string, { lat: number; lng: number }> = {
 
 export async function POST(request: Request) {
   try {
-    const body = EvalTokenSchema.parse(await request.json());
+    let body;
+    try {
+      body = EvalTokenSchema.parse(await request.json());
+    } catch (error) {
+      if (error instanceof ZodError) {
+        return NextResponse.json(
+          { error: "Invalid eval profile.", issues: error.flatten() },
+          { status: 400 },
+        );
+      }
+      if (error instanceof SyntaxError) {
+        return NextResponse.json(
+          { error: "Invalid eval profile." },
+          { status: 400 },
+        );
+      }
+      throw error;
+    }
     const coordinates = CITY_COORDINATES[body.city] ?? {
       lat: 0,
       lng: 0,

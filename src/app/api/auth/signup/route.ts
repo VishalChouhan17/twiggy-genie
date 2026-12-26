@@ -19,7 +19,35 @@ const SignupSchema = z.object({
 
 export async function POST(request: Request) {
   try {
-    const body = SignupSchema.parse(await request.json());
+    let body;
+    try {
+      body = SignupSchema.parse(await request.json());
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "P2002"
+      ) {
+        return NextResponse.json(
+          { error: "An account with this email already exists." },
+          { status: 409 },
+        );
+      }
+      if (error instanceof ZodError) {
+        return NextResponse.json(
+          { error: "Invalid signup profile.", issues: error.flatten() },
+          { status: 400 },
+        );
+      }
+      if (error instanceof SyntaxError) {
+        return NextResponse.json(
+          { error: "Invalid signup profile." },
+          { status: 400 },
+        );
+      }
+      throw error;
+    }
     const passwordHash = await hashPassword(body.password);
     const user = await prisma.user.create({
       data: {

@@ -11,7 +11,24 @@ const LoginSchema = z.object({
 
 export async function POST(request: Request) {
   try {
-    const body = LoginSchema.parse(await request.json());
+    let body;
+    try {
+      body = LoginSchema.parse(await request.json());
+    } catch (error) {
+      if (error instanceof ZodError) {
+        return NextResponse.json(
+          { error: "Invalid login.", issues: error.flatten() },
+          { status: 400 },
+        );
+      }
+      if (error instanceof SyntaxError) {
+        return NextResponse.json(
+          { error: "Invalid login." },
+          { status: 400 },
+        );
+      }
+      throw error;
+    }
     const user = await prisma.user.findUnique({
       where: { email: body.email.toLowerCase() },
     });

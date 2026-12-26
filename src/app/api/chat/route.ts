@@ -26,7 +26,24 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = ChatRequestSchema.parse(await request.json());
+    let body;
+    try {
+      body = ChatRequestSchema.parse(await request.json());
+    } catch (error) {
+      if (error instanceof ZodError) {
+        return Response.json(
+          { error: "Invalid chat request.", issues: error.flatten() },
+          { status: 400 },
+        );
+      }
+      if (error instanceof SyntaxError) {
+        return Response.json(
+          { error: "Invalid chat request." },
+          { status: 400 },
+        );
+      }
+      throw error;
+    }
     const validation = await safeValidateUIMessages<UIMessage>({
       messages: body.messages,
     });
